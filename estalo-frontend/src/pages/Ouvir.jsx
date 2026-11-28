@@ -39,7 +39,19 @@ function quandoFoi(iso) {
  * ~2 MB e quem abre esta tela veio ouvir. O estado do meio (roteiro pronto,
  * áudio não gravado) sobra pros áudios gravados antes da fase 3, que só
  * existem no aparelho de quem gravou.
+ *
+ * Desde 28/11/2026 quem GRAVA é o servidor, sozinho: "Gerar" só dá a
+ * partida e a pessoa pode sair ou apagar a tela (antes, a gravação era
+ * conduzida por esta tela e parava junto com ela). Aberta, a tela
+ * acompanha pelo GET a cada poucos segundos; quando o áudio inteiro está
+ * no servidor, cai no mesmo download automático acima. Sem fila no
+ * servidor, a gravação volta a ser conduzida daqui, como antes.
  */
+
+// De quanto em quanto tempo a tela pergunta como vai a gravação no
+// servidor. Um bloco leva ~20-40s; 4s é o bastante pra barra andar sem
+// martelar o backend.
+const ACOMPANHAR_MS = 4000;
 export default function Ouvir({ deck, aoVoltar }) {
   const online = useOnline();
 
@@ -111,8 +123,13 @@ export default function Ouvir({ deck, aoVoltar }) {
   // O áudio inteiro está no servidor e não neste aparelho: baixa sozinho.
   // É o mesmo caminho da gravação (gerarAudio), e o servidor entrega os
   // blocos guardados sem gravar nada -- por isso não custa cota.
+  const gravacao = servidor?.gravacao ?? null;
+  const gravandoNoServidor = gravacao?.status === "gravando";
+  // Durante "Gravar de novo", os blocos da conversa VELHA ainda estão no
+  // servidor até a nova ser escrita (etapa "roteiro") -- não são o áudio
+  // pronto, e baixá-los traria de volta o que a pessoa mandou refazer.
   const inteiroNoServidor = !!servidor?.existe && servidor.total_blocos > 0
-    && servidor.blocos_no_servidor === servidor.total_blocos;
+    && servidor.blocos_no_servidor === servidor.total_blocos && !gravandoNoServidor;
   useEffect(() => {
     if (carregando || local || progresso || !inteiroNoServidor || !online || tentouBaixar.current) return;
     tentouBaixar.current = true;
@@ -120,8 +137,51 @@ export default function Ouvir({ deck, aoVoltar }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [carregando, local, progresso, inteiroNoServidor, online]);
 
+  // Acompanha a gravação no servidor enquanto a tela está aberta. Com a
+  // tela apagada o navegador congela o intervalo -- e tudo bem: a
+  // gravação não depende disto, e ao voltar a tela pergunta na hora.
+  useEffect(() => {
+    if (!gravandoNoServidor || !online) return undefined;
+    let vivo = true;
+    async function perguntar() {
+      try {
+        const s = await api.audioDoDeck(deck.id);
+        if (vivo) setServidor(s);
+      } catch { /* rede instável: tenta no próximo tique */ }
+    }
+    const id = setInterval(perguntar, ACOMPANHAR_MS);
+    function aoVoltar() { if (document.visibilityState === "visible") perguntar(); }
+    document.addEventListener("visibilitychange", aoVoltar);
+    return () => {
+      vivo = false;
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", aoVoltar);
+    };
+  }, [gravandoNoServidor, online, deck.id]);
+
+  /**
+   * Pede pro servidor gravar sozinho. true = ele assumiu (a tela só
+   * acompanha); false = não tem como, e quem chamou grava daqui.
+   */
+  async function gravarNoServidor({ refazer = false } = {}) {
+    const r = await api.gravarAudioNoServidor(deck.id, { refazer });
+    if (!r.em_segundo_plano) return false;
+    const { em_segundo_plano: _, ...estado } = r;
+    tentouBaixar.current = false; // quando terminar, desce sozinho
+    setServidor(estado);
+    return true;
+  }
+
   async function gravar({ soBaixar = false } = {}) {
     setErro("");
+    if (!soBaixar) {
+      try {
+        if (await gravarNoServidor()) return;
+      } catch (e) {
+        setErro(e.message);
+        return;
+      }
+    }
     setBaixando(soBaixar);
     setProgresso({ feitos: 0, total: servidor?.total_blocos ?? 0 });
     abortRef.current = new AbortController();
@@ -142,6 +202,11 @@ export default function Ouvir({ deck, aoVoltar }) {
   async function regravar() {
     setErro("");
     try {
+      if (await gravarNoServidor({ refazer: true })) {
+        await removerAudio(deck.id);
+        setLocal(null);
+        return;
+      }
       await api.criarRoteiroDeAudio(deck.id, { refazer: true });
       await removerAudio(deck.id);
       setLocal(null);
@@ -198,6 +263,29 @@ export default function Ouvir({ deck, aoVoltar }) {
       <main className="conteudo ouvir-main">
         {carregando && <p className="ouvir-nota-offline">Carregando…</p>}
         {erro && <p className="erro">{erro}</p>}
+        {!erro && gravacao?.status === "erro" && <p className="erro">{gravacao.erro}</p>}
+
+        {/* ---------- Gravando no servidor ---------- */}
+        {gravandoNoServidor && !progresso && (
+          <div className="ouvir-gerando">
+            <div className="ouvir-vazio-icone" aria-hidden="true">🎙️</div>
+            <h1 className="ouvir-vazio-titulo">Gravando a conversa…</h1>
+            <div className="ouvir-progresso-trilha">
+              <div className="ouvir-progresso-preenchido"
+                   style={{ width: `${gravacao.etapa === "audio" && servidor.total_blocos
+                     ? Math.max(5, (servidor.blocos_no_servidor / servidor.total_blocos) * 100) : 5}%` }} />
+            </div>
+            <p className="ouvir-progresso-texto">
+              {gravacao.etapa === "audio"
+                ? `Trecho ${servidor.blocos_no_servidor} de ${servidor.total_blocos}`
+                : "Escrevendo o roteiro…"}
+            </p>
+            <p className="ouvir-nota-offline">
+              Pode sair desta tela ou apagar o celular: a gravação continua sozinha.
+              Quando voltar, o áudio estará aqui.
+            </p>
+          </div>
+        )}
 
         {/* ---------- Gravando ---------- */}
         {progresso && (
@@ -222,7 +310,7 @@ export default function Ouvir({ deck, aoVoltar }) {
         )}
 
         {/* ---------- Nada ainda ---------- */}
-        {!carregando && !progresso && !local && !(inteiroNoServidor && online && !erro) && (
+        {!carregando && !progresso && !local && !gravandoNoServidor && !(inteiroNoServidor && online && !erro) && (
           <div className="ouvir-vazio">
             <div className="ouvir-vazio-icone" aria-hidden="true">🎧</div>
             <h1 className="ouvir-vazio-titulo">

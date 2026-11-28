@@ -49,11 +49,15 @@ function mp3Falso() {
  * aqui), "atrasado" (roteiro existe e os cards mudaram depois).
  * `semRede`: toda chamada à API falha, pra simular o avião.
  */
-async function abrirOuvir(page, { estado = "nada", semRede = false, semEspaco = false, noServidor = 0, quebrar = null } = {}) {
+async function abrirOuvir(page, { estado = "nada", semRede = false, semEspaco = false, noServidor = 0, quebrar = null, segundoPlano = false, gravacao = null } = {}) {
   // `ref` é o servidor de mentira, e também o painel de controle do teste:
   // `ref.quebrar` passa a derrubar aquele bloco, `ref.versao` finge um
   // roteiro reescrito (inclusive por outro aparelho).
-  const ref = { blocosPedidos: [], formatos: [], roteirosPedidos: [], quebrar: null, versao: "2026-11-05T10:00:00", noServidor: 0 };
+  // `ref.segundoPlano` liga a gravação NO SERVIDOR (fila configurada);
+  // `ref.gravacao` é o que o servidor diz da gravação em curso, e o teste
+  // a faz andar mexendo nele e em `ref.noServidor`.
+  const ref = { blocosPedidos: [], formatos: [], roteirosPedidos: [], gravarPedidos: [], quebrar: null,
+                versao: "2026-11-05T10:00:00", noServidor: 0, segundoPlano: false, gravacao: null };
 
   await page.route("**/*", async (route) => {
     const req = route.request();
@@ -82,17 +86,28 @@ async function abrirOuvir(page, { estado = "nada", semRede = false, semEspaco = 
       ref.estado = "roteiro";
       return json({ existe: true, desatualizado: false, total_blocos: 3, capitulos: CAPITULOS, criado_em: ref.versao });
     }
+    if (p === "/decks/10/audio/gravar") {
+      ref.gravarPedidos.push(new URL(req.url()).search);
+      if (!ref.segundoPlano) return json({ em_segundo_plano: false, existe: ref.estado !== "nada" });
+      const refazer = new URL(req.url()).search.includes("refazer");
+      ref.gravacao = { status: "gravando", erro: null, etapa: (ref.estado === "nada" || refazer) ? "roteiro" : "audio" };
+      return json({ em_segundo_plano: true, ...estadoDoServidor() });
+    }
     if (p === "/decks/10/audio") {
       if (req.method() === "DELETE") return route.fulfill({ status: 204, body: "" });
-      if (ref.estado === "nada") return json({ existe: false });
-      return json({
+      return json(estadoDoServidor());
+    }
+    function estadoDoServidor() {
+      if (ref.estado === "nada") return { existe: false, gravacao: ref.gravacao };
+      return {
+        gravacao: ref.gravacao,
         existe: true,
         desatualizado: ref.estado === "atrasado",
         total_blocos: 3,
         capitulos: CAPITULOS,
         criado_em: ref.versao,
         blocos_no_servidor: ref.noServidor,
-      });
+      };
     }
 
     if (p === "/auth/me") return json({ id: 1, email: "estudante@estalo.dev", created_at: "2026-03-05T14:20:00", is_admin: false, cards_por_sessao: 15 });
@@ -105,6 +120,8 @@ async function abrirOuvir(page, { estado = "nada", semRede = false, semEspaco = 
   ref.estado = estado === "nada" ? "nada" : estado;
   ref.noServidor = noServidor;
   ref.quebrar = quebrar;
+  ref.segundoPlano = segundoPlano;
+  ref.gravacao = gravacao;
 
   // addInitScript, não page.evaluate depois do goto: o token precisa
   // existir ANTES de qualquer script da página rodar, senão o App monta
@@ -348,5 +365,80 @@ test.describe("Ouvir — áudio no servidor", () => {
     await expect(page.getByRole("button", { name: "Gravar áudio" })).toBeVisible();
     await page.waitForTimeout(800);
     expect(ref.blocosPedidos.filter(i => i === 0).length).toBe(1);
+  });
+});
+
+// Desde 28/11/2026 quem grava é o servidor, sozinho (fila QStash): a tela
+// só dá a partida e acompanha. Era o pedido: apagar a tela parava a
+// gravação, porque era a tela que pedia bloco por bloco.
+test.describe("Ouvir — gravação no servidor", () => {
+  // A tela pergunta a cada 4s; folga pra uma ou duas perguntas.
+  const ACOMPANHA = { timeout: 10000 };
+
+  test("gerar só dá a partida: não pede bloco nenhum e diz que pode sair", async ({ page }) => {
+    const ref = await abrirOuvir(page, { estado: "nada", segundoPlano: true });
+    await page.getByRole("button", { name: "Gerar conversa" }).click();
+
+    await expect(page.getByRole("heading", { name: "Gravando a conversa…" })).toBeVisible();
+    await expect(page.getByText("Escrevendo o roteiro…")).toBeVisible();
+    await expect(page.getByText(/Pode sair desta tela/)).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(ref.blocosPedidos).toEqual([]);
+    expect(ref.roteirosPedidos).toEqual([]); // o roteiro também é escrito lá
+  });
+
+  test("a barra anda conforme o servidor grava, e no fim o player abre sozinho", async ({ page }) => {
+    const ref = await abrirOuvir(page, { estado: "roteiro", segundoPlano: true });
+    await page.getByRole("button", { name: "Gravar áudio" }).click();
+    await expect(page.getByText("Trecho 0 de 3")).toBeVisible();
+
+    ref.noServidor = 2;
+    await expect(page.getByText("Trecho 2 de 3")).toBeVisible(ACOMPANHA);
+    expect(ref.blocosPedidos).toEqual([]); // ainda gravando: nada desce
+
+    ref.noServidor = 3;
+    ref.gravacao = null; // terminou
+    await expect(page.locator(".ouvir-player")).toBeVisible(ACOMPANHA);
+    expect(ref.blocosPedidos).toEqual([0, 1, 2]); // desceu do servidor, como na fase 3
+  });
+
+  test("voltar à tela com a gravação em curso mostra o progresso, sem botão", async ({ page }) => {
+    await abrirOuvir(page, { estado: "roteiro", segundoPlano: true, noServidor: 1,
+                             gravacao: { status: "gravando", erro: null, etapa: "audio" } });
+    await expect(page.getByText("Trecho 1 de 3")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Gravar|Gerar/ })).toHaveCount(0);
+  });
+
+  test("gravação que parou mostra o motivo e deixa continuar", async ({ page }) => {
+    const ref = await abrirOuvir(page, { estado: "roteiro", segundoPlano: true, noServidor: 1,
+      gravacao: { status: "erro", erro: "O Google não está deixando gravar agora.", etapa: null } });
+    await expect(page.locator(".erro")).toHaveText("O Google não está deixando gravar agora.");
+    await page.getByRole("button", { name: "Gravar áudio" }).click();
+    await expect(page.getByText("Trecho 1 de 3")).toBeVisible();
+    expect(ref.gravarPedidos).toEqual([""]); // continua; não manda reescrever
+  });
+
+  test("gravar de novo não baixa os blocos da conversa velha", async ({ page }) => {
+    // Os 3 blocos velhos ainda estão no servidor enquanto a conversa nova
+    // é escrita. Baixá-los traria de volta o áudio que a pessoa mandou refazer.
+    const ref = await abrirOuvir(page, { estado: "roteiro", segundoPlano: true, noServidor: 3 });
+    await expect(page.locator(".ouvir-player")).toBeVisible(); // baixou o atual, como sempre
+    const antes = ref.blocosPedidos.length;
+
+    // "Gravar" em "Gravar de novo", embaixo do player (o mesmo regravar do aviso de atrasado).
+    await page.locator(".ouvir-acoes").getByRole("button", { name: "Gravar", exact: true }).click();
+    await expect(page.getByText("Escrevendo o roteiro…")).toBeVisible();
+    expect(ref.gravarPedidos).toEqual(["?refazer=true"]);
+    await page.waitForTimeout(5000); // uma volta de acompanhamento
+    expect(ref.blocosPedidos.length).toBe(antes);
+    await expect(page.locator(".ouvir-player")).toHaveCount(0);
+  });
+
+  test("servidor sem fila: a tela grava como antes, bloco a bloco", async ({ page }) => {
+    const ref = await abrirOuvir(page, { estado: "nada", segundoPlano: false });
+    await page.getByRole("button", { name: "Gerar conversa" }).click();
+    await expect(page.locator(".ouvir-player")).toBeVisible({ timeout: 20000 });
+    expect(ref.gravarPedidos).toEqual([""]);
+    expect(ref.blocosPedidos).toEqual([0, 1, 2]);
   });
 });

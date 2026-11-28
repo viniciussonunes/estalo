@@ -284,6 +284,13 @@ export const api = {
   gravarBlocoDeAudio: (deckId, indice) =>
     request(`/decks/${deckId}/audio/bloco/${indice}?formato=mp3`, { method: "POST", binario: true }),
 
+  // Desde 28/11/2026: pede pro SERVIDOR gravar sozinho, em segundo plano
+  // (a pessoa pode apagar a tela). Responde na hora. Com
+  // `em_segundo_plano: false` o servidor não tem como (sem fila), e quem
+  // grava é o laço antigo deste app (gerarAudio em audioDecks.js).
+  gravarAudioNoServidor: (deckId, { refazer = false } = {}) =>
+    request(`/decks/${deckId}/audio/gravar${refazer ? "?refazer=true" : ""}`, { method: "POST" }),
+
   apagarAudioDoDeck: (deckId) => request(`/decks/${deckId}/audio`, { method: "DELETE" }),
 
   salvarPreferencias: (cardsPorSessao) =>
