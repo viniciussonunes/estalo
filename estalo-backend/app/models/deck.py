@@ -41,3 +41,8 @@ class Deck(Base):
     audio: Mapped["DeckAudio | None"] = relationship(
         cascade="all, delete-orphan", uselist=False
     )
+    # Gravação em andamento no servidor (ver gravacao_audio.py). Sai com o
+    # deck pelo mesmo motivo do áudio: a FK não cascateia no SQLite.
+    gravacao: Mapped["GravacaoAudio | None"] = relationship(
+        cascade="all, delete-orphan", uselist=False
+    )

@@ -65,7 +65,7 @@ def test_deck_sem_roteiro_responde_que_nao_existe(client):
     deck = _deck_com_cards(client, auth)
     r = client.get(f"/decks/{deck['id']}/audio", headers=auth)
     assert r.status_code == 200
-    assert r.json() == {"existe": False}
+    assert r.json() == {"existe": False, "gravacao": None}
 
 
 def test_deck_de_outro_usuario_nao_existe(client):
@@ -265,7 +265,7 @@ def test_apagar_esquece_o_roteiro(client):
     with _com_ia():
         client.post(f"/decks/{deck['id']}/audio/roteiro", headers=auth)
     assert client.delete(f"/decks/{deck['id']}/audio", headers=auth).status_code == 204
-    assert client.get(f"/decks/{deck['id']}/audio", headers=auth).json() == {"existe": False}
+    assert client.get(f"/decks/{deck['id']}/audio", headers=auth).json() == {"existe": False, "gravacao": None}
 
 
 # ------------------------------------------------------- fase 2

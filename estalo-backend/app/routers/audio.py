@@ -1,7 +1,14 @@
 """
 Tela "Ouvir" — gera e serve o áudio de um deck (dois locutores).
 
---- Por que o cliente conduz o loop ---
+--- Desde 28/11/2026: o servidor conduz, quando pode ---
+POST /gravar põe a gravação numa fila (QStash) e o servidor faz um
+passo por chamada, sozinho -- a pessoa pode apagar a tela. Ver o fim
+deste arquivo. O laço conduzido pelo app (abaixo) continua existindo
+como reserva: sem fila configurada (dev, testes) ou com ela recusando, o
+app grava como antes, e é também o caminho do app antigo em cache.
+
+--- Por que o cliente conduzia o loop ---
 Um episódio de 5 minutos não cabe numa função serverless: o maxDuration
 é 60s e a locução roda a ~3,3x o tempo real. Então o trabalho sai
 picado, e quem conduz a fila é o NAVEGADOR -- um POST por bloco. Mesma
@@ -21,17 +28,20 @@ runtime Python da Vercel, e empacotar um binário de dezenas de MB na
 função pra economizar banda que o cliente já tem seria caro do lado
 errado.
 """
+import json
+import secrets
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.erros_ia import erro_http_de_ia
 from app.dependencies import get_current_user_id
-from app.models import Card, Deck, DeckAudio
+from app.models import Card, Deck, DeckAudio, GravacaoAudio
 from app.models.deck_audio import calcular_hash_do_deck
-from app.services.ai import IAError
+from app.services import fila
+from app.services.ai import IAError, QuotaExceededError
 from app.services.roteiro_audio import VOZES, gerar_roteiro, tamanho_do_bloco
 from app.services import audio_storage
 from app.services.tts import TAXA_PADRAO, sintetizar_bloco
@@ -61,10 +71,37 @@ def _pares_do_deck(deck_id: int, db: Session) -> list[tuple[str, str]]:
     return [(c.front, c.back) for c in _cards_do_deck(deck_id, db)]
 
 
-def _resumo(audio: DeckAudio, hash_atual: str) -> dict:
+def _gravacao_de(gravacao: GravacaoAudio | None, tem_roteiro: bool = True) -> dict | None:
+    """Gravação em curso no servidor, do jeito que a tela precisa."""
+    if gravacao is None:
+        return None
+    if gravacao.status == "gravando" and _parada(gravacao):
+        return {"status": "erro", "erro": MENSAGEM_PAROU, "etapa": None}
+    # "roteiro" enquanto a conversa ainda vai ser (re)escrita: num "Gravar
+    # de novo", os blocos do roteiro VELHO continuam no servidor até lá, e
+    # a tela não pode tomá-los pelo áudio novo pronto.
+    etapa = "roteiro" if (gravacao.refazer or not tem_roteiro) else "audio"
+    return {"status": gravacao.status, "erro": gravacao.erro,
+            "etapa": etapa if gravacao.status == "gravando" else None}
+
+
+def _parada(gravacao: GravacaoAudio) -> bool:
+    """Diz "gravando", mas nenhum passo deu sinal de vida há tempo demais.
+
+    Cada passo atualiza `atualizado_em`, inclusive quando se reagenda pra
+    esperar o Google -- e a maior espera é ATRASOS_S[-1]. Passou muito
+    disso, a corrente quebrou (a fila desistiu de um passo que derrubava a
+    função, por exemplo). Sem esta checagem a tela mostraria "Gravando…"
+    pra sempre.
+    """
+    return (datetime.utcnow() - gravacao.atualizado_em).total_seconds() > PARADA_APOS_S
+
+
+def _resumo(audio: DeckAudio, hash_atual: str, gravacao: GravacaoAudio | None = None) -> dict:
     """O que a tela precisa saber sem baixar áudio nenhum."""
     blocos = audio.roteiro
     return {
+        "gravacao": _gravacao_de(gravacao),
         "existe": True,
         "criado_em": audio.created_at.isoformat() if audio.created_at else None,
         "desatualizado": audio.content_hash != hash_atual,
@@ -107,14 +144,94 @@ def _capitulos(blocos: list[dict]) -> list[dict]:
     return capitulos
 
 
+def _escrever_roteiro(deck: Deck, audio: DeckAudio | None, user_id: int, db: Session) -> DeckAudio:
+    """Escreve (ou reescreve) o roteiro com a IA e salva. Lança IAError.
+
+    Compartilhado pelo app (POST /roteiro) e pela gravação no servidor
+    (o primeiro passo da fila).
+    """
+    cards_do_deck = _cards_do_deck(deck.id, db)
+    pares = [(c.front, c.back) for c in cards_do_deck]
+    if not pares:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Este deck ainda não tem cards.")
+    hash_atual = calcular_hash_do_deck(pares)
+
+    cards = [
+        {"front": c.front, "back": c.back,
+         "distractors": c.options or [], "explanation": c.explanation or ""}
+        for c in cards_do_deck
+    ]
+    blocos = gerar_roteiro(deck.title, cards, user_id, db)
+
+    urls_velhas: list[str] = []
+    if audio is None:
+        audio = DeckAudio(deck_id=deck.id, roteiro=blocos, content_hash=hash_atual)
+        db.add(audio)
+    else:
+        # Os blocos do roteiro antigo não servem pro novo: saem do banco
+        # agora e do Blob depois do commit. created_at é a VERSÃO do
+        # roteiro (o app compara com o que guardou e o caminho no Blob
+        # inclui) -- antes o refazer não a mudava, e um aparelho podia
+        # reaproveitar blocos da conversa velha.
+        urls_velhas = audio_storage.urls_de(audio.blocos_mp3)
+        audio.roteiro = blocos
+        audio.content_hash = hash_atual
+        audio.blocos_mp3 = None
+        audio.created_at = datetime.utcnow()
+    db.commit()
+    db.refresh(audio)
+    audio_storage.apagar(urls_velhas)  # só depois do commit: se falhar, o banco não perdeu nada
+    return audio
+
+
+def _blocos_alinhados(audio: DeckAudio) -> list:
+    blocos = list(audio.blocos_mp3 or [])
+    return blocos + [None] * (len(audio.roteiro) - len(blocos))
+
+
+def _gravar_bloco(audio: DeckAudio, indice: int, user_id: int, db: Session) -> tuple[bytes, bytes, int, int, bool]:
+    """Sintetiza um bloco, comprime e tenta guardar no Blob. Lança IAError.
+
+    Devolve (pcm, mp3, taxa, amostras, guardou). O PCM só serve ao app da
+    fase 1, que ainda pede o formato antigo.
+    """
+    pcm, taxa = sintetizar_bloco(audio.roteiro[indice]["falas"], user_id=user_id, db=db, vozes=VOZES)
+    taxa = taxa or TAXA_PADRAO
+    amostras = len(pcm) // 2
+    mp3 = audio_storage.codificar_mp3(pcm, taxa)
+
+    url = audio_storage.guardar(audio_storage.caminho_do_bloco(user_id, audio.deck_id, audio, indice), mp3)
+    if url:
+        blocos = _blocos_alinhados(audio)
+        blocos[indice] = {"url": url, "amostras": amostras, "taxa": taxa, "bytes": len(mp3)}
+        # Lista NOVA, não a mesma mutada: o SQLAlchemy só percebe que uma
+        # coluna JSON mudou quando ela recebe outro objeto.
+        audio.blocos_mp3 = blocos
+        db.commit()
+    return pcm, mp3, taxa, amostras, bool(url)
+
+
+def _cancelar_gravacao(deck_id: int, db: Session) -> None:
+    gravacao = db.get(GravacaoAudio, deck_id)
+    if gravacao is not None:
+        db.delete(gravacao)
+        db.commit()
+
+
 @router.get("")
 def ver_audio(deck_id: int, user_id: int = Depends(get_current_user_id), db: Session = Depends(get_db)):
     """Estado do áudio deste deck. Nunca 404 — "não existe" é resposta."""
     _deck_do_usuario(deck_id, user_id, db)
+    return _estado(deck_id, db)
+
+
+def _estado(deck_id: int, db: Session) -> dict:
     audio = db.query(DeckAudio).filter(DeckAudio.deck_id == deck_id).first()
+    gravacao = db.get(GravacaoAudio, deck_id)
     if audio is None:
-        return {"existe": False}
-    return _resumo(audio, calcular_hash_do_deck(_pares_do_deck(deck_id, db)))
+        # Sem roteiro ainda, mas talvez escrevendo-o agora, no servidor.
+        return {"existe": False, "gravacao": _gravacao_de(gravacao, tem_roteiro=False)}
+    return _resumo(audio, calcular_hash_do_deck(_pares_do_deck(deck_id, db)), gravacao)
 
 
 @router.post("/roteiro", status_code=status.HTTP_201_CREATED)
@@ -132,45 +249,18 @@ def criar_roteiro(
     oferece o botão.
     """
     deck = _deck_do_usuario(deck_id, user_id, db)
-    cards_do_deck = _cards_do_deck(deck_id, db)
-    pares = [(c.front, c.back) for c in cards_do_deck]
-    if not pares:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Este deck ainda não tem cards.")
-
-    hash_atual = calcular_hash_do_deck(pares)
     audio = db.query(DeckAudio).filter(DeckAudio.deck_id == deck_id).first()
-    urls_velhas: list[str] = []
     if audio is not None and not refazer:
-        return _resumo(audio, hash_atual)
-
-    cards = [
-        {"front": c.front, "back": c.back,
-         "distractors": c.options or [], "explanation": c.explanation or ""}
-        for c in cards_do_deck
-    ]
+        return _resumo(audio, calcular_hash_do_deck(_pares_do_deck(deck_id, db)))
+    if refazer:
+        # Gravar de novo pelo app substitui qualquer gravação em curso no
+        # servidor: os passos dela chegam com o token velho e são ignorados.
+        _cancelar_gravacao(deck_id, db)
     try:
-        blocos = gerar_roteiro(deck.title, cards, user_id, db)
+        audio = _escrever_roteiro(deck, audio, user_id, db)
     except IAError as e:
         raise erro_http_de_ia(e, "roteiro_audio")
-
-    if audio is None:
-        audio = DeckAudio(deck_id=deck_id, roteiro=blocos, content_hash=hash_atual)
-        db.add(audio)
-    else:
-        # Os blocos do roteiro antigo não servem pro novo: saem do banco
-        # agora e do Blob depois do commit. created_at é a VERSÃO do
-        # roteiro (o app compara com o que guardou e o caminho no Blob
-        # inclui) -- antes o refazer não a mudava, e um aparelho podia
-        # reaproveitar blocos da conversa velha.
-        urls_velhas = audio_storage.urls_de(audio.blocos_mp3)
-        audio.roteiro = blocos
-        audio.content_hash = hash_atual
-        audio.blocos_mp3 = None
-        audio.created_at = datetime.utcnow()
-    db.commit()
-    db.refresh(audio)
-    audio_storage.apagar(urls_velhas)  # só depois do commit: se falhar, o banco não perdeu nada
-    return _resumo(audio, hash_atual)
+    return _resumo(audio, audio.content_hash)
 
 
 @router.post("/bloco/{indice}")
@@ -204,9 +294,7 @@ def gravar_bloco(
     if not 0 <= indice < len(audio.roteiro):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Bloco não existe neste roteiro.")
 
-    blocos = list(audio.blocos_mp3 or [])
-    blocos += [None] * (len(audio.roteiro) - len(blocos))
-    guardado = blocos[indice]
+    guardado = _blocos_alinhados(audio)[indice]
 
     if formato == "mp3" and guardado:
         mp3 = audio_storage.ler(guardado["url"])
@@ -216,20 +304,9 @@ def gravar_bloco(
         # deixar a pessoa sem áudio. Custa cota, mas é o caso raro.
 
     try:
-        pcm, taxa = sintetizar_bloco(audio.roteiro[indice]["falas"], user_id=user_id, db=db, vozes=VOZES)
+        pcm, mp3, taxa, amostras, _ = _gravar_bloco(audio, indice, user_id, db)
     except IAError as e:
         raise erro_http_de_ia(e, f"tts_bloco_{indice}")
-    taxa = taxa or TAXA_PADRAO
-    amostras = len(pcm) // 2
-    mp3 = audio_storage.codificar_mp3(pcm, taxa)
-
-    url = audio_storage.guardar(audio_storage.caminho_do_bloco(user_id, deck_id, audio, indice), mp3)
-    if url:
-        blocos[indice] = {"url": url, "amostras": amostras, "taxa": taxa, "bytes": len(mp3)}
-        # Lista NOVA, não a mesma mutada: o SQLAlchemy só percebe que uma
-        # coluna JSON mudou quando ela recebe outro objeto.
-        audio.blocos_mp3 = blocos
-        db.commit()
 
     if formato == "mp3":
         return _resposta_mp3(mp3, taxa, amostras, origem="gravado")
@@ -262,7 +339,171 @@ def apagar_audio(deck_id: int, user_id: int = Depends(get_current_user_id), db: 
     MP3 no aparelho é apagado pelo próprio app.
     """
     _deck_do_usuario(deck_id, user_id, db)
+    _cancelar_gravacao(deck_id, db)
     audio = db.query(DeckAudio).filter(DeckAudio.deck_id == deck_id).first()
     if audio is not None:
         db.delete(audio)
         db.commit()
+
+
+# =====================================================================
+# Gravação no servidor (desde 28/11/2026)
+# =====================================================================
+#
+# O app pede "grave" uma vez e pode sair: o servidor faz um passo por
+# chamada da fila (escrever o roteiro, ou gravar UM bloco), guarda no
+# Blob, e agenda o próximo. A tela, quando aberta, só acompanha pelo
+# GET -- e, quando o áudio inteiro está no servidor, baixa sozinha (a
+# mesma descida da fase 3).
+#
+# O passo não carrega "o que fazer": ele olha o estado e decide (falta
+# roteiro? qual o primeiro bloco que falta?). Assim um passo repetido, ou
+# fora de ordem, nunca grava o que já existe.
+
+# Espera antes de tentar de novo quando o Google recusa (o 429 por
+# minuto do plano gratuito era a causa do erro no celular em 27/11).
+# Crescente, e com fim: depois da última, a gravação para com uma frase,
+# em vez de insistir pra sempre. Soma ~23 min.
+ATRASOS_S = [20, 40, 60, 120, 240, 300, 300, 300]
+# Sem sinal de vida por mais que a maior espera + uma função inteira: parou.
+PARADA_APOS_S = ATRASOS_S[-1] + 300
+
+MENSAGEM_DESISTIU = (
+    "O Google não está deixando gravar agora. Tente de novo mais tarde — "
+    "o que já foi gravado fica salvo."
+)
+MENSAGEM_PAROU = "A gravação parou no meio. Toque em Gravar para continuar de onde parou."
+
+
+@router.post("/gravar")
+def gravar_no_servidor(
+    deck_id: int,
+    refazer: bool = False,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Começa (ou retoma) a gravação NO SERVIDOR e responde na hora.
+
+    `em_segundo_plano: false` quer dizer "aqui não dá" (sem fila
+    configurada, ou ela recusou): o app grava do jeito antigo, conduzindo
+    bloco a bloco. Nunca é erro pra quem estuda.
+    """
+    deck = _deck_do_usuario(deck_id, user_id, db)
+    if not _cards_do_deck(deck_id, db):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Este deck ainda não tem cards.")
+    # Sem o Blob, o servidor gravaria blocos sem ter onde guardar.
+    if not (fila.disponivel() and audio_storage.blob_disponivel()):
+        return {"em_segundo_plano": False, **_estado(deck_id, db)}
+
+    gravacao = db.get(GravacaoAudio, deck_id)
+    em_curso = gravacao is not None and gravacao.status == "gravando" and not _parada(gravacao)
+    if em_curso and not refazer:
+        # Dois toques, ou a tela reaberta: a gravação já está andando.
+        return {"em_segundo_plano": True, **_estado(deck.id, db)}
+
+    agora = datetime.utcnow()
+    if gravacao is None:
+        gravacao = GravacaoAudio(deck_id=deck_id, user_id=user_id)
+        db.add(gravacao)
+    gravacao.token = secrets.token_hex(16)
+    gravacao.status = "gravando"
+    gravacao.erro = None
+    gravacao.refazer = refazer
+    gravacao.iniciado_em = agora
+    gravacao.atualizado_em = agora
+    db.commit()
+
+    if not fila.publicar(_mensagem(gravacao, seq=0, tentativa=0), dedup=f"{gravacao.token}-0"):
+        db.delete(gravacao)
+        db.commit()
+        return {"em_segundo_plano": False, **_estado(deck_id, db)}
+    return {"em_segundo_plano": True, **_estado(deck_id, db)}
+
+
+def _mensagem(gravacao: GravacaoAudio, seq: int, tentativa: int) -> dict:
+    return {"deck_id": gravacao.deck_id, "token": gravacao.token, "seq": seq, "tentativa": tentativa}
+
+
+router_interno = APIRouter(prefix="/interno/audio", include_in_schema=False)
+
+
+@router_interno.post("/passo")
+async def passo_da_gravacao(request: Request, db: Session = Depends(get_db)):
+    """Um passo da gravação, chamado pela fila (nunca pelo app).
+
+    Responde 200 em tudo que foi tratado -- inclusive "esperar o Google" e
+    "desistir": a decisão de tentar de novo é nossa (ver ATRASOS_S), não
+    do retry da fila.
+    """
+    corpo = (await request.body()).decode("utf-8")
+    if not fila.assinatura_valida(request.headers.get("Upstash-Signature"), corpo):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Assinatura inválida.")
+    from starlette.concurrency import run_in_threadpool
+    resultado = await run_in_threadpool(executar_passo, json.loads(corpo), db)
+    return {"resultado": resultado}
+
+
+class _NaoGuardou(Exception):
+    """O bloco nasceu, mas o Blob recusou guardar."""
+
+
+def executar_passo(msg: dict, db: Session) -> str:
+    """Faz o próximo passo da gravação. Devolve o que fez (pro log e testes)."""
+    gravacao = db.get(GravacaoAudio, msg.get("deck_id"))
+    if gravacao is None or gravacao.token != msg.get("token") or gravacao.status != "gravando":
+        return "ignorado"  # cancelada, substituída, ou já parada
+
+    deck = db.get(Deck, gravacao.deck_id)
+    audio = db.query(DeckAudio).filter(DeckAudio.deck_id == gravacao.deck_id).first()
+    tentativa = int(msg.get("tentativa", 0))
+    seq = int(msg.get("seq", 0))
+
+    try:
+        if gravacao.refazer or audio is None:
+            audio = _escrever_roteiro(deck, audio, gravacao.user_id, db)
+            gravacao.refazer = False
+            feito = "roteiro"
+        else:
+            indice = next((i for i, b in enumerate(_blocos_alinhados(audio)) if not b), None)
+            if indice is None:
+                return _concluir(gravacao, db)
+            *_, guardou = _gravar_bloco(audio, indice, gravacao.user_id, db)
+            if not guardou:
+                raise _NaoGuardou()
+            feito = f"bloco_{indice}"
+    except QuotaExceededError as e:
+        return _falhar(gravacao, str(e), db)
+    except HTTPException as e:  # o deck ficou sem cards no meio
+        return _falhar(gravacao, e.detail, db)
+    except (IAError, _NaoGuardou) as e:
+        print(f"[gravacao] deck={gravacao.deck_id} tentativa={tentativa} erro={e!r}")
+        if tentativa >= len(ATRASOS_S):
+            return _falhar(gravacao, MENSAGEM_DESISTIU, db)
+        return _agendar(gravacao, seq + 1, tentativa + 1, ATRASOS_S[tentativa], db, "esperando")
+
+    if all(_blocos_alinhados(audio)):
+        return _concluir(gravacao, db)
+    return _agendar(gravacao, seq + 1, 0, 0, db, feito)
+
+
+def _agendar(gravacao: GravacaoAudio, seq: int, tentativa: int, atraso_s: int, db: Session, feito: str) -> str:
+    gravacao.atualizado_em = datetime.utcnow()
+    db.commit()
+    ok = fila.publicar(_mensagem(gravacao, seq, tentativa), atraso_s=atraso_s, dedup=f"{gravacao.token}-{seq}")
+    if not ok:
+        return _falhar(gravacao, MENSAGEM_PAROU, db)
+    return feito
+
+
+def _falhar(gravacao: GravacaoAudio, mensagem: str, db: Session) -> str:
+    gravacao.status = "erro"
+    gravacao.erro = mensagem
+    gravacao.atualizado_em = datetime.utcnow()
+    db.commit()
+    return "erro"
+
+
+def _concluir(gravacao: GravacaoAudio, db: Session) -> str:
+    db.delete(gravacao)
+    db.commit()
+    return "pronto"

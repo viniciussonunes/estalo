@@ -227,6 +227,7 @@ app.include_router(decks.router)
 app.include_router(cards.router)
 app.include_router(study.router)
 app.include_router(audio.router)
+app.include_router(audio.router_interno)
 app.include_router(import_anki.router)
 app.include_router(admin.router)
 
