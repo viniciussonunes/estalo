@@ -46,3 +46,7 @@ class Deck(Base):
     gravacao: Mapped["GravacaoAudio | None"] = relationship(
         cascade="all, delete-orphan", uselist=False
     )
+    # Avisos do sino sobre este deck (ver notificacao.py): somem com ele.
+    notificacoes: Mapped[list["Notificacao"]] = relationship(
+        cascade="all, delete-orphan"
+    )

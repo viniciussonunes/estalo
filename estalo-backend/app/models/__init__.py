@@ -10,6 +10,7 @@ from app.models.explanation_log import ExplanationLog
 from app.models.folder import Folder
 from app.models.gravacao_audio import GravacaoAudio
 from app.models.import_staging import ImportStagingCard
+from app.models.notificacao import Notificacao
 from app.models.review import Review
 from app.models.review_history import ReviewHistory
 from app.models.study_session import StudySession
@@ -20,4 +21,5 @@ __all__ = [
     "User", "Folder", "Deck", "Card", "Review", "ReviewHistory",
     "StudySession", "ImportStagingCard", "UserQuota",
     "ExplanationCache", "ExplanationLog", "DeckAudio", "GravacaoAudio",
+    "Notificacao",
 ]

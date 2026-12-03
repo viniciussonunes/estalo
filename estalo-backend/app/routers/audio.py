@@ -40,6 +40,7 @@ from app.core.erros_ia import erro_http_de_ia
 from app.dependencies import get_current_user_id
 from app.models import Card, Deck, DeckAudio, GravacaoAudio
 from app.models.deck_audio import calcular_hash_do_deck
+from app.routers.notificacoes import avisar
 from app.services import fila
 from app.services.ai import IAError, QuotaExceededError
 from app.services.roteiro_audio import VOZES, gerar_roteiro, tamanho_do_bloco
@@ -499,11 +500,14 @@ def _falhar(gravacao: GravacaoAudio, mensagem: str, db: Session) -> str:
     gravacao.status = "erro"
     gravacao.erro = mensagem
     gravacao.atualizado_em = datetime.utcnow()
+    # Quem pediu pode ter saído do app achando que ia voltar e ouvir.
+    avisar(db, gravacao.user_id, gravacao.deck_id, "audio_falhou", mensagem)
     db.commit()
     return "erro"
 
 
 def _concluir(gravacao: GravacaoAudio, db: Session) -> str:
+    avisar(db, gravacao.user_id, gravacao.deck_id, "audio_pronto")
     db.delete(gravacao)
     db.commit()
     return "pronto"
