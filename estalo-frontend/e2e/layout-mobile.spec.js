@@ -66,6 +66,22 @@ test.describe("Layout no celular", () => {
     expect(caixa.width, "o nome do deck precisa de largura real na lista").toBeGreaterThan(80);
   });
 
+  test("o nome do deck aparece inteiro, com os botões embaixo", async ({ page }) => {
+    // Ter largura não bastava: com os botões ao lado sobravam ~120px e um
+    // nome como "Aula 4.1: O que é o Confluence e seu papel…" virava
+    // "Aula 4.1: O que é o…" -- o assunto sumia. O nome agora ocupa a
+    // linha inteira e os botões descem.
+    await abrirLogado(page, "/?folder=2");
+    const linha = page.locator(".lista-deck").filter({ hasText: "Endpoint Manager" });
+    const nome = linha.locator(".lista-nome");
+    await expect(nome).toBeVisible();
+    const cortado = await nome.evaluate(el => el.scrollHeight > el.clientHeight + 1);
+    expect(cortado, "o nome do deck não pode terminar em reticências").toBe(false);
+    const caixaNome = await nome.boundingBox();
+    const caixaBotoes = await linha.locator(".lista-acoes").boundingBox();
+    expect(caixaBotoes.y, "os botões ficam abaixo do nome").toBeGreaterThanOrEqual(caixaNome.y + caixaNome.height - 1);
+  });
+
   test("lista de cards de um deck", async ({ page }) => {
     // A tela de Cards exige o deck no state do router: abrir /deck/10
     // direto volta pra raiz. Entrar pelo Dashboard é o caminho real do

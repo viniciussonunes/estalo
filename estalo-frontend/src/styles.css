@@ -3226,6 +3226,19 @@ kbd {
   .lista-btn-entrar { padding: 0.25rem 0.35rem; }
   .botao-estudar { font-size: 0.78rem; padding: 0.3rem 0.55rem; }
 
+  /* Linha do DECK: o nome em cima com a largura toda, os botões embaixo.
+     Lado a lado, "Estudar" + baixar + "⋯" comiam mais da metade da linha
+     e sobravam ~120px pro nome -- gastos quase todos com "Aula 4.1:", que
+     é igual em todos os decks da pasta. O assunto, que é como a pessoa
+     acha o deck, sumia nos três pontinhos. Escolhido pelo usuário
+     (02/12/2026) contra fonte menor e etiqueta: custa altura (cabem ~4
+     decks na tela em vez de 6), mas o nome aparece inteiro. Pasta não
+     muda: tem só dois botões e o nome cabe. */
+  .lista-deck { flex-wrap: wrap; row-gap: 0.5rem; }
+  .lista-deck .lista-info { flex: 1 1 calc(100% - 34px - 0.75rem); }
+  .lista-deck .lista-nome { -webkit-line-clamp: 3; }
+  .lista-deck .lista-acoes { width: 100%; justify-content: flex-end; }
+
   /* minmax(0, 1fr) em vez de 1fr: coluna de grid não encolhe abaixo do
      conteúdo por padrão, então "DOMINADOS" empurrava o terceiro card pra
      fora da tela e a página inteira rolava de lado (4px, mas basta pra
