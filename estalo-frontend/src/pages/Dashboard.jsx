@@ -7,6 +7,7 @@ import useOnline from "../hooks/useOnline.js";
 import UndoToasts from "../components/UndoToasts.jsx";
 import Modal from "../components/Modal.jsx";
 import ToggleTema from "../components/ToggleTema.jsx";
+import Sino from "../components/Sino.jsx";
 import BotaoBaixarOffline from "../components/BotaoBaixarOffline.jsx";
 import { baixarDeck, guardarRetrato, listarBaixados, removerDeck } from "../offlineDecks.js";
 
@@ -627,6 +628,7 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
         <span className="marca-nome pequeno">Estalo</span>
         <div className="topo-direita">
           {import.meta.env.DEV && <BotaoTesteSentry />}
+          <Sino />
           <ToggleTema />
           {/* O email deixa de ser enfeite e vira a porta da conta. No
               celular ele some por falta de espaço, mas a inicial fica --

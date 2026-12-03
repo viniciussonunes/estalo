@@ -24,7 +24,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const CHAVE_FILA = "estalo_outbox_respostas";
 
 function tokenFalso() {

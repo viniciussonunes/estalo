@@ -23,7 +23,7 @@
 import { test, expect } from "@playwright/test";
 import { abrirLogado } from "./auditoria-layout.js";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const PASTA = { id: 2, name: "MD-102", parent_id: null, depth: 1, color: null };
 const DECK = { id: 10, title: "Intune", description: null, folder_id: 2, created_at: "2026-01-01T00:00:00", total_cards: 3, memorization_pct: 0 };
 const STATS = { total_cards: 3, criticos: 3, hoje: 0, novos: 0, validando: 0, dominados: 0, new_cards: 0, validating: 0, dominated: 0, due_now: 3 };

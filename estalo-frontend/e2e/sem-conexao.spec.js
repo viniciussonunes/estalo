@@ -19,7 +19,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const PASTA = { id: 2, name: "MD-102", parent_id: null, depth: 1, color: null };
 const DECK = { id: 10, title: "Intune", description: null, folder_id: 2, created_at: "2026-01-01T00:00:00", total_cards: 2, memorization_pct: 0 };
 const STATS = { total_cards: 2, criticos: 1, hoje: 0, novos: 1, validando: 0, dominados: 0, new_cards: 1, validating: 0, dominated: 0, due_now: 1 };

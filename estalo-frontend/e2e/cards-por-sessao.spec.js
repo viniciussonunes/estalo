@@ -14,7 +14,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const PASTA = { id: 2, name: "MD-102", parent_id: null, depth: 1, color: null };
 
 function tokenFalso() {

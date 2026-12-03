@@ -24,7 +24,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const PASSADO = "2026-01-01";
 const FUTURO = "2099-01-01";
 

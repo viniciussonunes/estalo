@@ -12,7 +12,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 
 /**
  * Simula a API de autenticação. `resposta` decide o que /auth/login faz:

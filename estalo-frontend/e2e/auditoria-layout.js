@@ -27,7 +27,7 @@ export const ALVO_MIN = 40;
 // pra API de PRODUÇÃO; no CI ele não existe e o padrão é localhost:8000.
 // Casar por origem faria o teste passar aqui e falhar lá -- ou pior,
 // bater em produção de verdade durante um teste.
-export const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+export const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 
 // ---------------------------------------------------------------- dados
 

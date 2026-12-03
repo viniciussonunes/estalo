@@ -293,6 +293,11 @@ export const api = {
 
   apagarAudioDoDeck: (deckId) => request(`/decks/${deckId}/audio`, { method: "DELETE" }),
 
+  // Sino do cabeçalho: { revisoes: {total, criticos}, itens: [...] }.
+  // Ver components/Sino.jsx pra diferença entre situação e acontecimento.
+  notificacoes: () => request("/notificacoes"),
+  marcarNotificacoesLidas: () => request("/notificacoes/lidas", { method: "POST" }),
+
   salvarPreferencias: (cardsPorSessao) =>
     request("/auth/me/preferencias", { method: "PATCH", body: { cards_por_sessao: cardsPorSessao } }),
 

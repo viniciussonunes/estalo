@@ -20,7 +20,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 
 // Hierarquia: Certificações > MD-102 > { Intune (baixado), Autopilot (não) }
 const PASTA_MAE = { id: 1, name: "Certificações", parent_id: null, depth: 1, color: null };

@@ -15,7 +15,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 
 // Certificações > MD-102 > Reforço.  Decks em MD-102 e em Reforço, pra a
 // contagem ter que descer a árvore inteira e não só um nível.

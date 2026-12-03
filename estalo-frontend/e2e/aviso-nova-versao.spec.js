@@ -18,7 +18,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 
 function tokenFalso() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");

@@ -13,7 +13,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-const CAMINHOS_API = /^\/(auth|folders|decks|cards|study)(\/|$)/;
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const USUARIO = { id: 1, email: "estudante@estalo.dev", created_at: "2026-03-05T14:20:00" };
 // Cota padrão do projeto (DEFAULT_DAILY_LIMIT no backend).
 const COTA_TRANQUILA = { consumido: 5000, limite: 50000, restante: 45000, renova_em: "2026-09-14T00:00:00" };
