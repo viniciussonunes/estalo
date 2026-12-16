@@ -10,7 +10,7 @@ const MSGS_IA = [
   "Finalizando a formatação dos cards...",
 ];
 
-export default function CriarDeck({ pastaId, aoVoltar, aoVerCards }) {
+export default function CriarDeck({ pastaId, aoVoltar, aoVerCards, aoVocabulario }) {
   const [nome, setNome] = useState("");
   const [descricao, setDescricao] = useState("");
   // IA-first: a tela abre direto no formulário de IA -- manual é o caminho
@@ -110,6 +110,13 @@ export default function CriarDeck({ pastaId, aoVoltar, aoVerCards }) {
 
       <main className="conteudo">
         <h1 className="titulo-pagina">Criar deck</h1>
+
+        {aoVocabulario && (
+          <div className="vc-link-criar">
+            <p><b>Vocabulário de inglês?</b> Digite só as palavras: a IA completa tradução, pronúncia e frases, e a revisão é no estilo Anki, com 4 botões.</p>
+            <button type="button" className="btn-secao-acao" onClick={aoVocabulario}>Montar deck de palavras</button>
+          </div>
+        )}
 
         <form onSubmit={criar}>
           {/* Info do deck */}

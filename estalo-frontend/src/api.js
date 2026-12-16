@@ -340,6 +340,17 @@ export const api = {
   criarDeck: (title, description = null, folder_id = null) =>
     request("/decks", { method: "POST", body: { title, description, folder_id } }),
 
+  // Vocabulário de inglês (ver routers/vocabulario.py no backend). A
+  // resposta da revisão vai pelo responderCard/fila de sempre -- o
+  // servidor reconhece o deck de vocabulário e usa o FSRS.
+  gerarVocabulario: (palavras) =>
+    request("/vocabulario/gerar", { method: "POST", body: { palavras } }),
+  criarDeckVocabulario: (titulo, itens, folder_id = null, novas_por_dia = 10) =>
+    request("/vocabulario/decks", { method: "POST", body: { titulo, itens, folder_id, novas_por_dia } }),
+  adicionarPalavras: (deckId, itens) =>
+    request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),
+  proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),
+
   renomearDeck: (id, title) =>
     request(`/decks/${id}`, { method: "PATCH", body: { title } }),
 

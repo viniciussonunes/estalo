@@ -23,7 +23,8 @@ const MSGS_IA = [
   "Finalizando a formatação dos cards...",
 ];
 
-export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar, aoRevelar, aoOuvir }) {
+export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar, aoRevelar, aoOuvir, aoVocabulario, aoAdicionarPalavras }) {
+  const vocabulario = deck.formato === "vocabulario";
   const [cards, setCards]         = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro]           = useState("");
@@ -226,7 +227,16 @@ export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar
           <button className="botao-modo-ghost" onClick={() => setModosAberto(true)}>
             Outros modos
           </button>
-          {stats?.criticos > 0 ? (
+          {vocabulario ? (
+            // Deck de palavras: a revisão própria (4 botões, FSRS) decide o
+            // que entra hoje -- novas com limite diário, aprendendo, vencidas.
+            <>
+              <button className="botao-modo-ghost" onClick={aoAdicionarPalavras}>+ Palavras</button>
+              <button className="botao-principal botao-modo-primary" onClick={aoVocabulario}>
+                Revisar palavras
+              </button>
+            </>
+          ) : stats?.criticos > 0 ? (
             // Críticos e hoje abrem a REVISÃO do deck (só os vencidos). O
             // número do botão é o que a sessão traz: com crítico, ela traz
             // críticos E os de hoje, por isso "Revisar (total)" e não

@@ -13,6 +13,9 @@ import Revelar from "./pages/Revelar.jsx";
 import Admin from "./pages/Admin.jsx";
 import Ouvir from "./pages/Ouvir.jsx";
 import Conta from "./pages/Conta.jsx";
+import { CriarVocabulario, RevisaoVocabulario } from "./pages/Vocabulario.jsx";
+
+const ehVocabulario = (deck) => deck?.formato === "vocabulario";
 
 // Última identidade confirmada pelo servidor, guardada pra conseguir abrir
 // o app offline sem parecer deslogado. Não é credencial (quem autentica é
@@ -103,7 +106,7 @@ function DashboardPage({ usuario }) {
     <Dashboard
       usuario={usuario}
       aoVerCards={deck => navigate(`/deck/${deck.id}`, { state: { deck } })}
-      aoEstudar={deck => navigate(`/deck/${deck.id}/aprender`, { state: { deck } })}
+      aoEstudar={deck => navigate(`/deck/${deck.id}/${ehVocabulario(deck) ? "vocabulario" : "aprender"}`, { state: { deck } })}
       aoCriarDeck={pastaId => navigate("/criar-deck", { state: { pastaId } })}
       aoEstudarTudo={() => navigate("/revisao-global")}
       aoEstudarPasta={(folderId, folderName) =>
@@ -131,6 +134,39 @@ function CardsPage() {
       aoRevisar={() => navigate(`/deck/${deck.id}/revisar`, { state: { deck } })}
       aoRevelar={() => navigate(`/deck/${deck.id}/revelar`, { state: { deck } })}
       aoOuvir={() => navigate(`/deck/${deck.id}/ouvir`, { state: { deck } })}
+      aoVocabulario={() => navigate(`/deck/${deck.id}/vocabulario`, { state: { deck } })}
+      aoAdicionarPalavras={() => navigate("/vocabulario/novo", { state: { deck } })}
+    />
+  );
+}
+
+function RevisaoVocabularioPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const deck = location.state?.deck;
+  if (!deck) return <Navigate to="/" replace />;
+  return (
+    <RevisaoVocabulario
+      deck={deck}
+      aoVoltar={() => navigate(`/deck/${deck.id}`, { state: { deck } })}
+      aoAdicionarPalavras={() => navigate("/vocabulario/novo", { state: { deck } })}
+    />
+  );
+}
+
+// Sem deck no state = deck novo (pastaId vem de "+ Novo Deck"). Com deck =
+// adicionar palavras a um que já existe.
+function CriarVocabularioPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const deck = location.state?.deck ?? null;
+  const pastaId = location.state?.pastaId ?? null;
+  return (
+    <CriarVocabulario
+      deck={deck}
+      pastaId={pastaId}
+      aoVoltar={() => (deck ? navigate(`/deck/${deck.id}`, { state: { deck } }) : navigate(-1))}
+      aoConcluir={d => navigate(`/deck/${d.id}`, { state: { deck: d } })}
     />
   );
 }
@@ -155,6 +191,7 @@ function CriarDeckPage() {
       pastaId={pastaId}
       aoVoltar={() => navigate("/")}
       aoVerCards={deck => navigate(`/deck/${deck.id}`, { state: { deck } })}
+      aoVocabulario={() => navigate("/vocabulario/novo", { state: { pastaId } })}
     />
   );
 }
@@ -284,6 +321,13 @@ export default function App() {
 
       <Route path="/deck/:id/revelar" element={
         <RequireAuth usuario={usuario}><RevelarPage /></RequireAuth>
+      } />
+
+      <Route path="/deck/:id/vocabulario" element={
+        <RequireAuth usuario={usuario}><RevisaoVocabularioPage /></RequireAuth>
+      } />
+      <Route path="/vocabulario/novo" element={
+        <RequireAuth usuario={usuario}><CriarVocabularioPage /></RequireAuth>
       } />
 
       <Route path="/deck/:id/ouvir" element={
