@@ -1,0 +1,298 @@
+"""
+Vocabulário de inglês -- criar o deck com a IA e escolher a próxima palavra.
+
+A RESPOSTA não mora aqui: vai pelo mesmo POST /study/cards/{id}/answer de
+sempre, que reconhece o deck de vocabulário e usa o FSRS (ver
+_responder_vocabulario em study.py). Assim a fila offline, o histórico, o
+heatmap e a sequência de dias valem pra vocabulário sem código novo.
+"""
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.erros_ia import erro_http_de_ia
+from app.dependencies import get_current_user_id, get_user_timezone
+from app.models import Card, Deck, Review
+from app.models.card import calcular_content_hash
+from app.models.review_history import ReviewHistory
+from app.routers.decks import _validar_pasta
+from app.routers.study import _agora_utc, _data_no_fuso
+from app.schemas.deck import DeckOut
+from app.services.ai import IAError
+from app.services.vocabulario import (
+    MAX_PALAVRAS, em_aprendizado, gerar_vocabulario, limpar_palavras, prever,
+)
+
+router = APIRouter(prefix="/vocabulario", tags=["Vocabulário"])
+
+# Sem nada vencido, a palavra que está nos passos de minutos pode vir até
+# 20 min antes da hora -- mesmo "learn ahead" do Anki. Sem isso a sessão
+# terminaria com "volte em 8 minutos" no meio do aprendizado.
+ADIANTAR_APRENDIZADO_S = 20 * 60
+
+
+class Frase(BaseModel):
+    en: str = Field(min_length=1, max_length=300)
+    pt: str = Field(min_length=1, max_length=300)
+
+
+class ItemVocab(BaseModel):
+    palavra: str = Field(min_length=1, max_length=80)
+    traducao: str = Field(min_length=1, max_length=120)
+    fala: str = Field("", max_length=80)
+    classe: str = Field("", max_length=40)
+    frases: list[Frase] = Field(min_length=1, max_length=5)
+    alerta: str | None = Field(None, max_length=200)
+    combina: list[str] = Field(default_factory=list, max_length=3)
+
+
+class GerarPedido(BaseModel):
+    palavras: list[str] = Field(min_length=1, max_length=200)
+
+
+class GerarResposta(BaseModel):
+    itens: list[ItemVocab]
+
+
+class CriarDeckPedido(BaseModel):
+    titulo: str = Field(min_length=1, max_length=120)
+    folder_id: int | None = None
+    novas_por_dia: int = Field(10, ge=1, le=50)
+    itens: list[ItemVocab] = Field(min_length=1, max_length=200)
+
+
+class CardVocab(BaseModel):
+    card_id: int
+    palavra: str
+    traducao: str
+    fala: str
+    classe: str
+    frase: Frase
+    alerta: str | None
+    combina: list[str]
+    nova: bool
+
+
+class Contadores(BaseModel):
+    novas: int
+    aprendendo: int
+    revisar: int
+
+
+class Proximo(BaseModel):
+    concluido: bool
+    # "sem_cards" = nada pra hoje; "aguardando" = só faltam palavras dos
+    # passos de minutos, que voltam em volta_em_s segundos.
+    motivo: str | None = None
+    volta_em_s: int | None = None
+    card: CardVocab | None = None
+    # Segundos até a palavra voltar, por botão: {"1": 60, "2": 330, ...}
+    previsao: dict[str, int] | None = None
+    contadores: Contadores
+
+
+def _deck_vocab(deck_id: int, user_id: int, db: Session) -> Deck:
+    deck = db.query(Deck).filter(Deck.id == deck_id, Deck.owner_id == user_id).first()
+    if deck is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Deck não encontrado")
+    if deck.formato != "vocabulario":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Este deck não é de vocabulário")
+    return deck
+
+
+@router.post("/gerar", response_model=GerarResposta)
+def gerar(
+    pedido: GerarPedido,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    palavras = limpar_palavras(pedido.palavras)
+    if not palavras:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Escreva pelo menos uma palavra")
+    if len(palavras) > MAX_PALAVRAS:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"No máximo {MAX_PALAVRAS} palavras por vez",
+        )
+    try:
+        itens = gerar_vocabulario(palavras, user_id, db)
+    except IAError as e:
+        raise erro_http_de_ia(e, "gerar_vocabulario")
+    return GerarResposta(itens=itens)
+
+
+@router.post("/decks", response_model=DeckOut, status_code=status.HTTP_201_CREATED)
+def criar_deck(
+    pedido: CriarDeckPedido,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    _validar_pasta(pedido.folder_id, user_id, db)
+    deck = Deck(
+        title=pedido.titulo.strip(),
+        folder_id=pedido.folder_id,
+        owner_id=user_id,
+        formato="vocabulario",
+        novas_por_dia=pedido.novas_por_dia,
+    )
+    db.add(deck)
+    db.flush()
+    total = _salvar_palavras(deck, pedido.itens, set(), db)
+    db.commit()
+    db.refresh(deck)
+    return DeckOut(
+        id=deck.id, title=deck.title, description=deck.description,
+        folder_id=deck.folder_id, formato=deck.formato, created_at=deck.created_at,
+        total_cards=total,
+    )
+
+
+class AdicionarPedido(BaseModel):
+    itens: list[ItemVocab] = Field(min_length=1, max_length=200)
+
+
+class AdicionarResposta(BaseModel):
+    adicionadas: int
+    repetidas: int
+
+
+def _salvar_palavras(deck: Deck, itens: list[ItemVocab], ja_tem: set[str], db: Session) -> int:
+    """Grava as palavras que o deck ainda não tem (sem diferenciar
+    maiúsculas). Devolve quantas entraram."""
+    novas = 0
+    for item in itens:
+        chave = item.palavra.strip().lower()
+        if chave in ja_tem:
+            continue
+        ja_tem.add(chave)
+        db.add(Card(
+            front=item.palavra.strip(),
+            back=item.traducao.strip(),
+            source="ai",
+            deck_id=deck.id,
+            vocab=item.model_dump(),
+            content_hash=calcular_content_hash(item.palavra, item.traducao),
+        ))
+        novas += 1
+    return novas
+
+
+@router.post("/decks/{deck_id}/palavras", response_model=AdicionarResposta)
+def adicionar_palavras(
+    deck_id: int,
+    pedido: AdicionarPedido,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    deck = _deck_vocab(deck_id, user_id, db)
+    ja_tem = {f.lower() for (f,) in db.query(Card.front).filter(Card.deck_id == deck.id)}
+    adicionadas = _salvar_palavras(deck, pedido.itens, ja_tem, db)
+    db.commit()
+    return AdicionarResposta(adicionadas=adicionadas, repetidas=len(pedido.itens) - adicionadas)
+
+
+def _desde(iso: str | None) -> datetime | None:
+    if not iso:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+@router.get("/decks/{deck_id}/proximo", response_model=Proximo)
+def proximo(
+    deck_id: int,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+    tz: ZoneInfo = Depends(get_user_timezone),
+):
+    deck = _deck_vocab(deck_id, user_id, db)
+    agora = _agora_utc()
+    # "Hoje" derivado do MESMO relógio que decide o que venceu -- os dois
+    # nunca discordam (e os testes conseguem avançar o dia).
+    hoje = _data_no_fuso(agora, tz)
+    inicio_local = datetime(hoje.year, hoje.month, hoje.day, tzinfo=tz)
+    inicio_do_dia = inicio_local.astimezone(timezone.utc).replace(tzinfo=None)
+
+    linhas = (
+        db.query(Card, Review)
+        .outerjoin(Review, (Review.card_id == Card.id) & (Review.user_id == user_id))
+        .filter(Card.deck_id == deck_id)
+        .order_by(Card.id)
+        .all()
+    )
+
+    novas, aprendendo, revisar = [], [], []
+    novas_hoje = 0
+    for card, review in linhas:
+        if review is None:
+            novas.append((card, None))
+            continue
+        introduzida = _desde((review.fsrs or {}).get("introduzido_em"))
+        if introduzida and introduzida >= inicio_do_dia:
+            novas_hoje += 1
+        if em_aprendizado(review.fsrs):
+            aprendendo.append((card, review))
+        elif _data_no_fuso(review.due_date, tz) <= hoje:
+            revisar.append((card, review))
+
+    vagas = max(0, deck.novas_por_dia - novas_hoje)
+    novas = novas[:vagas]
+    aprendendo.sort(key=lambda cr: cr[1].due_date)
+    revisar.sort(key=lambda cr: cr[1].due_date)
+    contadores = Contadores(novas=len(novas), aprendendo=len(aprendendo), revisar=len(revisar))
+
+    # Ordem: passo de minutos que já venceu > revisão do dia > palavra nova
+    # > passo de minutos que vence logo (até 20 min).
+    escolhido = None
+    if aprendendo and aprendendo[0][1].due_date <= agora:
+        escolhido = aprendendo[0]
+    elif revisar:
+        escolhido = revisar[0]
+    elif novas:
+        escolhido = novas[0]
+    elif aprendendo and (aprendendo[0][1].due_date - agora).total_seconds() <= ADIANTAR_APRENDIZADO_S:
+        escolhido = aprendendo[0]
+
+    if escolhido is None:
+        if aprendendo:
+            falta = round((aprendendo[0][1].due_date - agora).total_seconds())
+            return Proximo(concluido=True, motivo="aguardando", volta_em_s=max(0, falta),
+                           contadores=contadores)
+        return Proximo(concluido=True, motivo="sem_cards", contadores=contadores)
+
+    card, review = escolhido
+    vocab = card.vocab or {}
+    frases = vocab.get("frases") or [{"en": card.front, "pt": card.back}]
+    # Frase diferente a cada revisão: gira pelas frases conforme o número
+    # de vezes que a palavra já foi respondida.
+    vezes = (
+        db.query(func.count(ReviewHistory.id))
+        .filter(ReviewHistory.user_id == user_id, ReviewHistory.card_id == card.id)
+        .scalar()
+    ) or 0
+    frase = frases[vezes % len(frases)]
+
+    return Proximo(
+        concluido=False,
+        card=CardVocab(
+            card_id=card.id,
+            palavra=vocab.get("palavra") or card.front,
+            traducao=vocab.get("traducao") or card.back,
+            fala=vocab.get("fala") or "",
+            classe=vocab.get("classe") or "",
+            frase=Frase(**frase),
+            alerta=vocab.get("alerta"),
+            combina=vocab.get("combina") or [],
+            nova=review is None,
+        ),
+        previsao={str(k): v for k, v in prever(review.fsrs if review else None, agora).items()},
+        contadores=contadores,
+    )

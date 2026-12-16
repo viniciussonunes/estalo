@@ -28,6 +28,7 @@ from app.core.erros_ia import erro_http_de_ia
 from app.services.ai import IAError, QuotaExceededError, gerar_explicacoes, gerar_quiz
 from app.services.error_explanation_service import explicar_erro, refinar_explicacao
 from app.services.sm2 import SM2State, calcular_proxima_revisao
+from app.services.vocabulario import agendar, em_aprendizado, nota_para_rating
 from app.services.study_service import get_all_deck_ids_in_folder
 from app.services.tutor_service import explicar_card
 
@@ -317,6 +318,61 @@ def _classificar_status(repetitions: int, due_date: datetime, hoje: date, tz: Zo
     return "dominado"
 
 
+def _responder_vocabulario(
+    card: Card, review: Review, quality: int, difficulty: int, agora: datetime,
+    hoje: date, tz: ZoneInfo, db: Session, request_id: str | None,
+) -> ReviewResult:
+    rating = nota_para_rating(quality)
+    estado_antes = review.fsrs
+    estava_em_revisao = bool(estado_antes) and not em_aprendizado(estado_antes)
+    reps_antes, intervalo_antes = review.repetitions, review.interval
+
+    novo_estado, vencimento = agendar(estado_antes, rating, agora)
+
+    # repetitions/interval seguem alimentando o que o resto do app já lê
+    # (Novo/Validando/Dominado, % memorizado, sino). Os passos de minutos
+    # NÃO contam como acerto: duas respostas "Bom" em 10 minutos não podem
+    # transformar uma palavra recém-vista em "dominada".
+    if em_aprendizado(novo_estado):
+        reps = 0
+    else:
+        reps = (reps_antes if estava_em_revisao else 0) + 1
+    intervalo = max(0, (vencimento - agora).days)
+    status_novo = _classificar_status(reps, vencimento, hoje, tz)
+
+    db.add(ReviewHistory(
+        user_id=review.user_id,
+        card_id=card.id,
+        difficulty=difficulty,
+        quality=quality,
+        reps_antes=reps_antes,
+        intervalo_antes=intervalo_antes,
+        reps_depois=reps,
+        intervalo_depois=intervalo,
+        ease_factor_depois=review.ease_factor,
+        nova_due_date=vencimento,
+        status=status_novo,
+        request_id=request_id,
+        avaliado_em=agora,
+    ))
+    review.fsrs = novo_estado
+    review.repetitions = reps
+    review.interval = intervalo
+    review.due_date = vencimento
+    review.last_reviewed = agora
+    db.commit()
+
+    return ReviewResult(
+        card_id=card.id,
+        interval=intervalo,
+        ease_factor=review.ease_factor,
+        repetitions=reps,
+        next_due=vencimento,
+        status=status_novo,
+        difficulty_usada=difficulty,
+    )
+
+
 def _history_para_result(h: ReviewHistory, tz: ZoneInfo) -> ReviewResult:
     """Reconstrói um ReviewResult a partir de uma entrada de histórico (resposta idempotente)."""
     hoje = _hoje_no_fuso(tz)
@@ -398,6 +454,15 @@ def responder_card(
         review = Review(user_id=user_id, card_id=card_id, due_date=agora)
         db.add(review)
         db.flush()  # persiste no banco sem commit para que o lock cubra o INSERT
+
+    # Deck de vocabulário: outra regra (FSRS), venha a resposta de qual
+    # tela vier -- Revisão de vocabulário, Aprender, Revisão Geral ou a
+    # fila offline. Sem a trava de elegibilidade abaixo: palavra nos passos
+    # de minutos vence várias vezes no mesmo dia, e é assim que tem de ser.
+    if card.deck.formato == "vocabulario":
+        return _responder_vocabulario(
+            card, review, quality, difficulty, agora, hoje, tz, db, x_request_id,
+        )
 
     # --- Tarefa 3: Validação de estado ---
     # Compara só a DATA (não o datetime) para não bloquear sessões feitas em

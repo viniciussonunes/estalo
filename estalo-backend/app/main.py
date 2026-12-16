@@ -12,7 +12,7 @@ from app.core import fuso
 from app.core.database import Base, engine
 from app import models  # noqa: F401
 from app.models.card import calcular_content_hash
-from app.routers import admin, audio, auth, folders, decks, cards, study, import_anki, notificacoes
+from app.routers import admin, audio, auth, folders, decks, cards, study, import_anki, notificacoes, vocabulario
 
 # Precisa vir ANTES de tudo (inclusive de _migrar()/create_all() logo
 # abaixo) -- assim uma falha na migração no cold start também é capturada,
@@ -69,6 +69,25 @@ def _migrar():
             conn.execute(text("ALTER TABLE cards ADD COLUMN content_hash VARCHAR(64)"))
         if "tutor_explanation" not in colunas_cards:
             conn.execute(text("ALTER TABLE cards ADD COLUMN tutor_explanation TEXT"))
+
+        if "vocab" not in colunas_cards:
+            conn.execute(text("ALTER TABLE cards ADD COLUMN vocab JSON"))
+
+        # Vocabulário de inglês: formato do deck e estado FSRS do card.
+        # DEFAULT 'padrao' faz todo deck que já existe continuar exatamente
+        # como era (SM-2, Errei/Acertei).
+        colunas_decks = {c["name"] for c in inspector.get_columns("decks")}
+        if "formato" not in colunas_decks:
+            conn.execute(text(
+                "ALTER TABLE decks ADD COLUMN formato VARCHAR(16) NOT NULL DEFAULT 'padrao'"
+            ))
+        if "novas_por_dia" not in colunas_decks:
+            conn.execute(text(
+                "ALTER TABLE decks ADD COLUMN novas_por_dia INTEGER NOT NULL DEFAULT 10"
+            ))
+        colunas_reviews = {c["name"] for c in inspector.get_columns("reviews")}
+        if "fsrs" not in colunas_reviews:
+            conn.execute(text("ALTER TABLE reviews ADD COLUMN fsrs JSON"))
 
         colunas_pastas = {c["name"] for c in inspector.get_columns("folders")}
         if "color" not in colunas_pastas:
@@ -229,6 +248,7 @@ app.include_router(study.router)
 app.include_router(audio.router)
 app.include_router(audio.router_interno)
 app.include_router(notificacoes.router)
+app.include_router(vocabulario.router)
 app.include_router(import_anki.router)
 app.include_router(admin.router)
 

@@ -56,6 +56,12 @@ class Card(Base):
     # ajuda neste card.
     tutor_explanation: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
 
+    # Só em deck de vocabulário: tudo que a IA preencheu sobre a palavra
+    # (tradução, como se fala, classe, frases EN/PT, alerta, combinações).
+    # front/back continuam preenchidos (palavra/tradução) pra que listas,
+    # Aprender, podcast e busca funcionem sem saber que existe vocabulário.
+    vocab: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     deck:    Mapped["Deck"]         = relationship(back_populates="cards")

@@ -44,3 +44,6 @@ vercel-blob==0.6.2            # Vercel Blob privado (>=0.5.0 pra access="private
 # ── Ouvir: gravação em segundo plano no servidor ───────────────────────────
 qstash==3.5.0                 # fila (Upstash QStash) que chama o servidor passo a passo
 pyjwt==2.15.1                 # verificar a assinatura da QStash (dependência do qstash, fixada)
+
+# ── Vocabulário de inglês ──────────────────────────────────────────────────
+fsrs==6.3.4                   # regra de memorização FSRS (a mesma do Anki), só pra decks de vocabulário

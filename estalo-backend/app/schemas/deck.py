@@ -29,5 +29,6 @@ class DeckOut(BaseModel):
     created_at: datetime
     total_cards: int = 0
     memorization_pct: float = 0.0   # 0–100; fases: 0=Novo, 50=Validando, 100=Dominado
+    formato: str = "padrao"          # "padrao" | "vocabulario"
 
     model_config = {"from_attributes": True}

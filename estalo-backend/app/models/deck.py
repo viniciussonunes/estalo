@@ -6,7 +6,7 @@ Ex: dentro de "Autenticação" você tem o deck "Métodos de MFA".
 """
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String
+from sqlalchemy import DateTime, ForeignKey, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -27,6 +27,19 @@ class Deck(Base):
     )
 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    # "padrao" = deck de sempre (SM-2, Errei/Acertei). "vocabulario" = deck
+    # de palavras em inglês: regra FSRS, 4 botões, passos em minutos e
+    # limite de palavras novas por dia (ver services/vocabulario.py). A
+    # regra é do DECK, não do modo de estudo: cada card tem um só
+    # vencimento, venha a resposta de qual tela vier.
+    formato: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="padrao", server_default=text("'padrao'")
+    )
+    # Só vale pra vocabulário: quantas palavras nunca vistas entram por dia.
+    novas_por_dia: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=10, server_default=text("10")
+    )
 
     owner: Mapped["User"] = relationship(back_populates="decks")
     folder: Mapped["Folder | None"] = relationship(back_populates="decks")
