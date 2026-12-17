@@ -167,9 +167,18 @@ def _chamar_gemini_raw(
 
         try:
             dados = resp.json()
-            return dados["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError) as e:
+            partes = dados["candidates"][0]["content"]["parts"]
+        except (KeyError, IndexError, TypeError) as e:
             raise IAError("Resposta do Gemini veio em formato inesperado") from e
+        # Resposta longa pode vir em VÁRIAS partes (medido em 16/12/2026: um
+        # JSON de ~14 mil caracteres chegou como 7.754 + 6.447, finishReason
+        # STOP). Ler só a primeira cortava o JSON no meio e virava "a IA não
+        # conseguiu responder". Partes de pensamento ("thought") não são
+        # resposta e ficam de fora.
+        texto = "".join(p.get("text", "") for p in partes if isinstance(p, dict) and not p.get("thought"))
+        if not texto:
+            raise IAError("Resposta do Gemini veio sem texto")
+        return texto
 
     raise IAError(f"Gemini indisponível após {tentativas} tentativa(s) ({ultimo_erro})")
 

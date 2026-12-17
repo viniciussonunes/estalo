@@ -112,3 +112,24 @@ def test_gerar_cards_completos_nao_faz_nenhuma_chamada_de_rede_real(db_session):
         mock_post.assert_called_once()
         # confirma que foi feita exatamente 1 chamada -- nenhum retry
         # aconteceu, porque o mock nunca "falhou" de propósito
+
+
+def test_resposta_do_gemini_em_varias_partes_vem_inteira(db_session):
+    """Bug real (16/12/2026): resposta longa chega dividida em partes; ler
+    só a primeira cortava o JSON e a geração falhava sem motivo aparente."""
+    from app.services.ai import _chamar_gemini_raw
+    inteiro = json.dumps([{"front": f"Pergunta {i}", "back": "Resposta"} for i in range(40)])
+    meio = len(inteiro) // 2
+    resp = Mock()
+    resp.status_code = 200
+    resp.json.return_value = {"candidates": [{"content": {"parts": [
+        {"text": "pensando...", "thought": True},
+        {"text": inteiro[:meio]},
+        {"text": inteiro[meio:]},
+    ]}}]}
+    resp.raise_for_status.return_value = None
+    with patch.object(settings, "GEMINI_API_KEY", "chave-fake-de-teste"), \
+         patch("app.services.ai.httpx.post", return_value=resp):
+        texto = _chamar_gemini_raw("qualquer")
+    assert texto == inteiro
+    assert len(json.loads(texto)) == 40
