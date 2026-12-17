@@ -4020,7 +4020,7 @@ kbd {
 .vc-pg-dp-erro { margin: 0; }
 /* Palavra solta: tocável, sem sublinhado (o texto continua limpo). */
 .vc-pg-livre { cursor: pointer; border-radius: 3px; }
-.vc-pg-livre:hover { background: var(--borda); }
+@media (hover: hover) { .vc-pg-livre:hover { background: var(--borda); } }
 .vc-pg-livre.tocada { background: rgba(124, 58, 237, .18); }
 .vc-pg-livre:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; }
 /* Aviso de texto de PDF arrumado ao colar. */
