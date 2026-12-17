@@ -507,8 +507,26 @@ export function CriarVocabulario({ pastaId = null, deck = null, aoVoltar, aoConc
 
 const PAGINA_MAX = 8000;
 
+const PALAVRA_RE = /[A-Za-z]+(?:['’][A-Za-z]+)*/g;
+
 function contarPalavras(texto) {
-  return (texto.match(/[A-Za-z]+(?:['’][A-Za-z]+)*/g) || []).length;
+  return (texto.match(PALAVRA_RE) || []).length;
+}
+
+// Texto copiado de PDF traz a hifenização do livro: "organi- zation" ou
+// "organi-\nzation". Junta só quando depois do hífen vem espaço/quebra E
+// letra minúscula ("trade-off" fica). "pre- and post-" também fica.
+const NAO_JUNTAR = new Set(["and", "or", "nor", "to", "as", "vs"]);
+const QUEBRA_PDF = /([A-Za-z]{2,})-(?:[ \t]+|[ \t]*\r?\n[ \t]*)([a-z]+)/g;
+
+export function arrumarTextoDoPdf(texto) {
+  const juntadas = [];
+  const arrumado = texto.replace(QUEBRA_PDF, (tudo, antes, depois) => {
+    if (NAO_JUNTAR.has(depois)) return tudo;
+    juntadas.push([`${antes}- ${depois}`, antes + depois]);
+    return antes + depois;
+  });
+  return { texto: arrumado, juntadas };
 }
 
 function Cobertura({ conhecePct, total }) {
@@ -536,6 +554,8 @@ function PaginaDoLivro({ titulo, setTitulo, pastaId, novasPorDia, setNovasPorDia
   const [analisando, setAnalisando] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState("");
+  // { bruto, juntadas }: o que foi colado antes de arrumar, pra desfazer.
+  const [arrumado, setArrumado] = useState(null);
 
   const palavrasNaPagina = contarPalavras(texto);
   const longa = texto.trim().length > PAGINA_MAX;
@@ -552,6 +572,18 @@ function PaginaDoLivro({ titulo, setTitulo, pastaId, novasPorDia, setNovasPorDia
     } finally {
       setAnalisando(false);
     }
+  }
+
+  function colar(e) {
+    const colado = e.clipboardData?.getData("text") || "";
+    const r = arrumarTextoDoPdf(colado);
+    if (!r.juntadas.length) return;
+    e.preventDefault();
+    const campo = e.currentTarget;
+    const inicio = campo.selectionStart ?? texto.length;
+    const fim = campo.selectionEnd ?? texto.length;
+    setTexto(texto.slice(0, inicio) + r.texto + texto.slice(fim));
+    setArrumado({ bruto: texto.slice(0, inicio) + colado + texto.slice(fim), juntadas: r.juntadas });
   }
 
   function alternar(palavra) {
@@ -591,8 +623,28 @@ function PaginaDoLivro({ titulo, setTitulo, pastaId, novasPorDia, setNovasPorDia
         <label className="campo">
           <span>Página do livro</span>
           <textarea className="vc-entrada vc-pg-texto" rows={12} value={texto} lang="en"
-            onChange={(e) => setTexto(e.target.value)} placeholder="Cole aqui o texto da página…" />
+            onChange={(e) => { setTexto(e.target.value); setArrumado(null); }} onPaste={colar}
+            placeholder="Cole aqui o texto da página…" />
         </label>
+        {arrumado && (
+          <div className="vc-pg-arrumado" role="status">
+            <span className="vc-pg-arrumado-icone" aria-hidden="true">✓</span>
+            <div>
+              <p>
+                <b>Arrumei o texto que veio do PDF:</b> juntei {arrumado.juntadas.length}{" "}
+                {arrumado.juntadas.length === 1 ? "palavra que estava partida" : "palavras que estavam partidas"} na quebra de linha.
+              </p>
+              <p className="vc-pg-arrumado-ex" lang="en">
+                {arrumado.juntadas.slice(0, 2).map(([antes, depois], i) => (
+                  <span key={i}>{i > 0 && " · "}<s>{antes}</s> → {depois}</span>
+                ))}
+                {arrumado.juntadas.length > 2 && ` · +${arrumado.juntadas.length - 2}`}
+              </p>
+            </div>
+            <button type="button" className="botao-texto"
+              onClick={() => { setTexto(arrumado.bruto); setArrumado(null); }}>Desfazer</button>
+          </div>
+        )}
         <div className="vc-completar-linha">
           <button type="button" className="botao-principal vc-completar" onClick={analisar}
             disabled={palavrasNaPagina < 15 || longa || analisando || !online}>
@@ -680,23 +732,36 @@ function PaginaDoLivro({ titulo, setTitulo, pastaId, novasPorDia, setNovasPorDia
 
 const escaparRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Quebra o parágrafo em texto e palavras estudadas (a forma mais longa
-// ganha: "roll out" antes de "roll").
-function marcarPalavras(paragrafo, formas, tocada, aoTocar) {
-  if (!formas.length) return paragrafo;
+// Quebra o parágrafo em palavras do deck (sublinhadas; a forma mais longa
+// ganha: "roll out" antes de "roll") e palavras soltas, que também são
+// tocáveis -- a IA pode ter deixado de fora uma que a pessoa não sabe.
+function marcarPalavras(paragrafo, formas, tocada, aoTocarDeck, aoTocarLivre) {
+  const soltas = (trecho, chave) => trecho.split(/([A-Za-z]+(?:['’][A-Za-z]+)*)/).map((p, j) => {
+    if (j % 2 === 0) return p;
+    const ativa = tocada?.livre && tocada.texto.toLowerCase() === p.toLowerCase();
+    return (
+      <span key={`${chave}-${j}`} role="button" tabIndex={0} className={`vc-pg-livre${ativa ? " tocada" : ""}`}
+        onClick={() => aoTocarLivre(p)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); aoTocarLivre(p); } }}>
+        {p}
+      </span>
+    );
+  });
+  if (!formas.length) return soltas(paragrafo, "s");
   const re = new RegExp(`(?<![A-Za-z])(${formas.map(([f]) => f.split(/\s+/).map(escaparRegex).join("\\s+")).join("|")})(?![A-Za-z])`, "gi");
   const achar = (trecho) => {
     const t = trecho.toLowerCase().replace(/\s+/g, " ");
     return formas.find(([f]) => f.toLowerCase() === t)?.[1];
   };
   return paragrafo.split(re).map((parte, i) => {
-    if (i % 2 === 0) return parte;
+    if (i % 2 === 0) return soltas(parte, i);
     const p = achar(parte);
-    if (!p) return parte;
+    if (!p) return soltas(parte, i);
     const classe = p.estado === "aprendida" ? "sabida" : "falta";
+    const ativa = !tocada?.livre && tocada?.palavra === p.palavra;
     return (
-      <button key={i} type="button" className={`vc-pg-palavra ${classe}${tocada === p.palavra ? " tocada" : ""}`}
-        onClick={() => aoTocar(tocada === p.palavra ? null : p.palavra)}>
+      <button key={i} type="button" className={`vc-pg-palavra ${classe}${ativa ? " tocada" : ""}`}
+        onClick={() => aoTocarDeck(ativa ? null : p.palavra)}>
         {parte}
       </button>
     );
@@ -704,9 +769,13 @@ function marcarPalavras(paragrafo, formas, tocada, aoTocar) {
 }
 
 export function LerPagina({ deck, aoVoltar }) {
+  const online = useOnline();
   const [dados, setDados] = useState(null);
   const [erro, setErro] = useState("");
+  // Palavra do deck: { palavra }. Palavra solta: { livre: true, texto,
+  // item?, erro?, adicionando?, adicionada? }.
   const [tocada, setTocada] = useState(null);
+  const explicadas = useRef(new Map());   // texto minúsculo -> item da IA
 
   const carregar = useCallback(async () => {
     setErro("");
@@ -724,10 +793,41 @@ export function LerPagina({ deck, aoVoltar }) {
     return () => window.removeEventListener("keydown", fechar);
   }, []);
 
+  async function tocarLivre(texto) {
+    const chave = texto.toLowerCase();
+    if (tocada?.livre && tocada.texto.toLowerCase() === chave) { setTocada(null); return; }
+    const pronto = explicadas.current.get(chave);
+    if (pronto) { setTocada({ livre: true, texto, item: pronto }); return; }
+    if (!online) { setTocada({ livre: true, texto, erro: "Sem internet: a tradução de palavras fora do deck precisa da IA." }); return; }
+    setTocada({ livre: true, texto });
+    try {
+      const item = await api.explicarPalavra(deck.id, texto);
+      explicadas.current.set(chave, item);
+      setTocada((t) => (t?.livre && t.texto === texto ? { ...t, item } : t));
+    } catch (err) {
+      setTocada((t) => (t?.livre && t.texto === texto ? { ...t, erro: err.message } : t));
+    }
+  }
+
+  async function adicionar() {
+    const atual = tocada;
+    setTocada({ ...atual, adicionando: true, erro: "" });
+    try {
+      await api.adicionarPalavras(deck.id, [atual.item]);
+      explicadas.current.delete(atual.texto.toLowerCase());
+      await carregar();
+      setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, adicionada: true } : t));
+    } catch (err) {
+      setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, erro: err.message } : t));
+    }
+  }
+
   const formas = (dados?.palavras || [])
     .flatMap((p) => p.formas.map((f) => [f, p]))
     .sort((a, b) => b[0].length - a[0].length);
-  const palavra = dados?.palavras.find((p) => p.palavra === tocada);
+  const doDeck = !tocada?.livre && tocada ? dados?.palavras.find((p) => p.palavra === tocada.palavra) : null;
+  const total = dados?.palavras.length || 0;
+  const faltam = total - (dados?.aprendidas || 0);
 
   return (
     <div className="pagina">
@@ -749,38 +849,82 @@ export function LerPagina({ deck, aoVoltar }) {
         ) : (
           <>
             <div className="vc-pg-ler-cabeca">
-              <p className="vc-pg-ler-pct"><b>{dados.conhece_pct}%</b> desta página você já conhece</p>
+              {faltam > 0 ? (
+                <p className="vc-pg-ler-titulo">
+                  Faltam <b>{faltam} {faltam === 1 ? "palavra" : "palavras"}</b> para ler esta página com fluidez
+                </p>
+              ) : (
+                <p className="vc-pg-ler-titulo pronta">
+                  <b>Página pronta.</b>{" "}
+                  {total === 1 ? "A palavra do deck está aprendida." : `As ${total} palavras do deck estão aprendidas.`}
+                </p>
+              )}
+              <div className="vc-pg-ler-barra" aria-hidden="true"><span style={{ width: `${dados.conhece_pct}%` }} /></div>
               <p className="vc-pg-ler-sub">
-                <span>{dados.aprendidas} de {dados.palavras.length} palavras aprendidas</span>
+                <span className="vc-pg-ler-pct">
+                  {faltam > 0
+                    ? `${dados.conhece_pct}% do texto você já entende · ${dados.aprendidas} de ${total} aprendidas`
+                    : "Toque em qualquer palavra que ainda te trave"}
+                </span>
                 <span className="vc-pg-leg sabida">aprendida</span>
                 <span className="vc-pg-leg falta">ainda aprendendo</span>
               </p>
             </div>
             <article className="vc-pg-texto-ler" lang="en">
               {dados.texto.trim().split(/\n\s*\n/).map((par, i) => (
-                <p key={i}>{marcarPalavras(par, formas, tocada, setTocada)}</p>
+                <p key={i}>{marcarPalavras(par, formas, tocada,
+                  (palavra) => setTocada(palavra ? { palavra } : null), tocarLivre)}</p>
               ))}
             </article>
-            <p className="vc-pg-ler-dica">Toque numa palavra sublinhada se esquecer o que ela quer dizer.</p>
+            <p className="vc-pg-ler-dica">
+              Toque em qualquer palavra para ver a tradução. Se uma que não está sublinhada te travou, adicione ao deck.
+            </p>
           </>
         )}
       </main>
-      {palavra && (
-        <div className="vc-pg-dica-palavra" role="dialog" aria-label={palavra.palavra}>
-          <BotaoOuvir texto={palavra.palavra} />
-          <div className="vc-pg-dp-texto">
-            <p className="vc-pg-dp-topo">
-              <b lang="en">{palavra.palavra}</b>
-              {palavra.fala && <span className="vc-item-fala">{palavra.fala}</span>}
-            </p>
-            <p className="vc-pg-dp-trad">{palavra.traducao}</p>
+      {doDeck && (
+        <div className="vc-pg-dica-palavra" role="dialog" aria-label={doDeck.palavra}>
+          <div className="vc-pg-dp-linha">
+            <BotaoOuvir texto={doDeck.palavra} />
+            <div className="vc-pg-dp-texto">
+              <p className="vc-pg-dp-topo">
+                <b lang="en">{doDeck.palavra}</b>
+                {doDeck.fala && <span className="vc-item-fala">{doDeck.fala}</span>}
+              </p>
+              <p className="vc-pg-dp-trad">{doDeck.traducao}</p>
+            </div>
+            <span className={`vc-chip ${doDeck.estado === "aprendida" ? "vc-chip-revisar" : "vc-chip-aprendendo"} vc-pg-dp-estado`}>
+              {doDeck.estado === "aprendida" ? "aprendida" : "ainda aprendendo"}
+            </span>
+            <button type="button" className="botao-texto vc-pg-dp-fechar" onClick={() => setTocada(null)} aria-label="Fechar">✕</button>
           </div>
-          <span className={`vc-chip ${palavra.estado === "aprendida" ? "vc-chip-revisar" : "vc-chip-aprendendo"} vc-pg-dp-estado`}>
-            {palavra.estado === "aprendida" ? "aprendida" : "ainda aprendendo"}
-          </span>
-          <button type="button" className="botao-texto vc-pg-dp-fechar" onClick={() => setTocada(null)} aria-label="Fechar">✕</button>
+        </div>
+      )}
+      {tocada?.livre && (
+        <div className="vc-pg-dica-palavra" role="dialog" aria-label={tocada.item?.palavra || tocada.texto}>
+          <div className="vc-pg-dp-linha">
+            {tocada.item && <BotaoOuvir texto={tocada.item.palavra} />}
+            <div className="vc-pg-dp-texto">
+              <p className="vc-pg-dp-topo">
+                <b lang="en">{tocada.item?.palavra || tocada.texto}</b>
+                {tocada.item?.fala && <span className="vc-item-fala">{tocada.item.fala}</span>}
+              </p>
+              {tocada.item ? <p className="vc-pg-dp-trad">{tocada.item.traducao}</p>
+                : !tocada.erro && <p className="vc-pg-dp-trad">Traduzindo…</p>}
+            </div>
+            <button type="button" className="botao-texto vc-pg-dp-fechar" onClick={() => setTocada(null)} aria-label="Fechar">✕</button>
+          </div>
+          {tocada.erro && <p className="erro vc-pg-dp-erro">{tocada.erro}</p>}
+          {tocada.adicionada ? (
+            <p className="vc-pg-dp-ok">✓ Adicionada ao deck. Entra na sua próxima revisão, com esta frase do livro.</p>
+          ) : tocada.item && (
+            <button type="button" className="botao-principal vc-pg-dp-add" onClick={adicionar} disabled={tocada.adicionando}>
+              {tocada.adicionando ? "Adicionando…" : "Não sei esta · adicionar ao deck"}
+            </button>
+          )}
         </div>
       )}
     </div>
   );
 }
+

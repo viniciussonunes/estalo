@@ -3989,9 +3989,14 @@ kbd {
 
 .vc-pg-ler { max-width: 720px; margin: 0 auto; padding-bottom: 8rem; }
 .vc-pg-ler-cabeca { margin: .5rem 0 1.5rem; }
-.vc-pg-ler-pct { font-size: 1.15rem; margin: 0 0 .3rem; }
-.vc-pg-ler-pct b { font-family: var(--fonte-titulo, Georgia, serif); font-size: 2.1rem; color: #17803d; margin-right: .2rem; }
-.tema-escuro .vc-pg-ler-pct b { color: #4ade80; }
+/* O topo destaca o que FALTA; a porcentagem é estimativa e fica na linha pequena. */
+.vc-pg-ler-titulo { font-size: 1.2rem; margin: 0 0 .55rem; line-height: 1.35; }
+.vc-pg-ler-titulo b { font-family: var(--fonte-titulo, Georgia, serif); font-size: 1.9rem; color: #b45309; }
+.tema-escuro .vc-pg-ler-titulo b { color: #fbbf24; }
+.vc-pg-ler-titulo.pronta b { color: #17803d; }
+.tema-escuro .vc-pg-ler-titulo.pronta b { color: #4ade80; }
+.vc-pg-ler-barra { height: 6px; border-radius: 99px; background: var(--borda); overflow: hidden; margin: 0 0 .55rem; }
+.vc-pg-ler-barra span { display: block; height: 100%; background: #22c55e; border-radius: 99px; }
 .vc-pg-ler-sub { margin: 0; font-size: .85rem; color: var(--tinta-suave); display: flex; flex-wrap: wrap; gap: .25rem .9rem; align-items: center; }
 .vc-pg-leg::before { content: ""; display: inline-block; width: 18px; margin-right: .3rem; vertical-align: middle; border-bottom: 2px solid; }
 .vc-pg-leg.sabida::before { border-color: var(--violeta); }
@@ -4005,9 +4010,27 @@ kbd {
 .vc-pg-palavra:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; }
 .vc-pg-ler-dica { font-size: .84rem; color: var(--tinta-suave); text-align: center; }
 .vc-pg-dica-palavra { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%); width: min(560px, calc(100% - 2rem)); z-index: 20;
-  display: flex; align-items: center; gap: .8rem; padding: .85rem 1rem; border-radius: 14px; background: var(--superficie);
+  display: flex; flex-direction: column; gap: .7rem; padding: .85rem 1rem; border-radius: 14px; background: var(--superficie);
   border: 1px solid var(--borda); box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
 .vc-pg-dp-texto { flex: 1; min-width: 0; }
+.vc-pg-dp-linha { display: flex; align-items: center; gap: .8rem; }
+.vc-pg-dp-add { width: 100%; }
+.vc-pg-dp-ok { margin: 0; font-size: .9rem; color: #17803d; }
+.tema-escuro .vc-pg-dp-ok { color: #4ade80; }
+.vc-pg-dp-erro { margin: 0; }
+/* Palavra solta: tocável, sem sublinhado (o texto continua limpo). */
+.vc-pg-livre { cursor: pointer; border-radius: 3px; }
+.vc-pg-livre:hover { background: var(--borda); }
+.vc-pg-livre.tocada { background: rgba(124, 58, 237, .18); }
+.vc-pg-livre:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; }
+/* Aviso de texto de PDF arrumado ao colar. */
+.vc-pg-arrumado { display: flex; gap: .7rem; align-items: flex-start; padding: .7rem .9rem; border-radius: 10px; background: var(--superficie); border: 1px solid var(--borda); margin: -.3rem 0 1rem; font-size: .88rem; }
+.vc-pg-arrumado p { margin: 0; }
+.vc-pg-arrumado > div { flex: 1; min-width: 0; }
+.vc-pg-arrumado-icone { color: #17803d; font-weight: 700; }
+.tema-escuro .vc-pg-arrumado-icone { color: #4ade80; }
+.vc-pg-arrumado-ex { color: var(--tinta-suave); margin-top: .2rem !important; font-size: .84rem; overflow-wrap: anywhere; }
+.vc-pg-arrumado-ex s { opacity: .7; }
 .vc-pg-dp-topo { margin: 0; font-size: 1.05rem; display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
 .vc-pg-dp-trad { margin: .1rem 0 0; color: var(--tinta-suave); }
 .vc-pg-dp-estado { flex-shrink: 0; }
@@ -4017,5 +4040,7 @@ kbd {
   .vc-aba { flex: 1; }
   .vc-pg-colada { flex-direction: column; align-items: flex-start; gap: .25rem; }
   .vc-pg-texto-ler { font-size: 1.08rem; }
+  .vc-pg-ler-titulo { font-size: 1.05rem; }
+  .vc-pg-ler-titulo b { font-size: 1.6rem; }
   .vc-pg-dp-estado { display: none; }
 }

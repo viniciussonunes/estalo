@@ -32,13 +32,20 @@ const ITENS = [
     trecho: { en: "The first pitfall is **stale** data.", pt: "O primeiro perigo são dados desatualizados." } },
 ].map((i) => ({ ...i, frases: [i.trecho, { en: `New **${i.palavra}**.`, pt: "Nova." }], alerta: null, combina: [] }));
 
+const PITFALL = {
+  palavra: "pitfall", na_pagina: ["pitfall"], traducao: "armadilha", fala: "PÍT·fól", classe: "substantivo",
+  trecho: { en: "The first **pitfall** is stale data.", pt: "A primeira armadilha são dados desatualizados." },
+  frases: [{ en: "The first **pitfall** is stale data.", pt: "A primeira armadilha são dados desatualizados." }],
+  alerta: null, combina: [],
+};
+
 function tokenFalso() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
   return `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: "1", exp: 9999999999 })}.assinatura-de-teste`;
 }
 
-async function abrir(page, { analise = "ok", fila = null } = {}) {
-  const ref = { analisar: [], criado: null, respostas: [] };
+async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false } = {}) {
+  const ref = { analisar: [], criado: null, respostas: [], explicar: [], adicionadas: [] };
   const cartas = fila ?? [{
     card_id: 1, palavra: "stale", traducao: "desatualizado", fala: "STÉIL", classe: "adjetivo",
     frase: ITENS[2].trecho, alerta: null, combina: [], nova: true, do_livro: true,
@@ -73,14 +80,26 @@ async function abrir(page, { analise = "ok", fila = null } = {}) {
       cartas.shift();
       return json({ card_id: 1, interval: 0, ease_factor: 2.5, repetitions: 0, next_due: "2026-12-16T15:10:00", status: "novo" });
     }
+    if (p === `/vocabulario/decks/${DECK.id}/explicar`) {
+      ref.explicar.push(req.postDataJSON());
+      if (explicar === "erro") return json({ detail: "A IA está indisponível agora." }, 503);
+      return json(PITFALL);
+    }
+    if (p === `/vocabulario/decks/${DECK.id}/palavras`) {
+      ref.adicionadas.push(...req.postDataJSON().itens);
+      return json({ adicionadas: 1, repetidas: 0 });
+    }
     if (p === `/vocabulario/decks/${DECK.id}/leitura`) {
+      const palavras = [
+        { palavra: "hit a wall", traducao: "chegar a um limite", fala: "HIT a UÓL", formas: ["hits a wall"], estado: "aprendida" },
+        { palavra: "bottleneck", traducao: "gargalo", fala: "BÓ·tol·nek", formas: ["bottleneck"], estado: "aprendida" },
+        { palavra: "stale", traducao: "desatualizado", fala: "STÉIL", formas: ["stale"], estado: tudoAprendido ? "aprendida" : "aprendendo" },
+        ...ref.adicionadas.map((i) => ({ palavra: i.palavra, traducao: i.traducao, fala: i.fala, formas: i.na_pagina, estado: "nova" })),
+      ];
       return json({
-        titulo: DECK.title, livro: "Caching na prática", texto: PAGINA, conhece_pct: 96, aprendidas: 2,
-        palavras: [
-          { palavra: "hit a wall", traducao: "chegar a um limite", fala: "HIT a UÓL", formas: ["hits a wall"], estado: "aprendida" },
-          { palavra: "bottleneck", traducao: "gargalo", fala: "BÓ·tol·nek", formas: ["bottleneck"], estado: "aprendida" },
-          { palavra: "stale", traducao: "desatualizado", fala: "STÉIL", formas: ["stale"], estado: "aprendendo" },
-        ],
+        titulo: DECK.title, livro: "Caching na prática", texto: PAGINA,
+        conhece_pct: tudoAprendido ? 100 : 96 - 3 * ref.adicionadas.length,
+        aprendidas: palavras.filter((x) => x.estado === "aprendida").length, palavras,
       });
     }
     return json({});
@@ -179,14 +198,15 @@ test("ler a página: sublinha o que já sabe e o que falta, e tocar mostra a tra
   await abrir(page);
   await abrirDeck(page);
   await page.getByRole("button", { name: "📖 Ler a página" }).click();
-  await expect(page.locator(".vc-pg-ler-pct")).toContainText("96%");
-  await expect(page.getByText("2 de 3 palavras aprendidas")).toBeVisible();
+  await expect(page.locator(".vc-pg-ler-titulo")).toHaveText("Faltam 1 palavra para ler esta página com fluidez");
+  await expect(page.locator(".vc-pg-ler-pct")).toHaveText("96% do texto você já entende · 2 de 3 aprendidas");
   await expect(page.locator(".vc-pg-texto-ler p")).toHaveCount(2);   // parágrafos preservados
 
   await expect(page.locator(".vc-pg-palavra.sabida")).toHaveText(["hits a wall", "bottleneck"]);
   await expect(page.locator(".vc-pg-palavra.falta")).toHaveText(["stale"]);
-  // Palavra que não foi estudada não vira botão.
+  // Palavra que não foi estudada não fica sublinhada (mas dá pra tocar).
   await expect(page.locator(".vc-pg-palavra", { hasText: "pitfall" })).toHaveCount(0);
+  await expect(page.locator(".vc-pg-livre", { hasText: "pitfall" })).toHaveCount(1);
 
   await page.locator(".vc-pg-palavra", { hasText: "stale" }).click();
   const dica = page.getByRole("dialog", { name: "stale" });
@@ -214,4 +234,87 @@ test("no celular, colar e ler a página cabem na tela", async ({ page }) => {
   expect(caixa.x).toBeGreaterThanOrEqual(0);
   expect(caixa.x + caixa.width).toBeLessThanOrEqual(375);
   expect(await largura()).toBeLessThanOrEqual(375);
+});
+
+test("ler a página: tocar numa palavra fora do deck explica e adiciona", async ({ page }) => {
+  const ref = await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await expect(page.locator(".vc-pg-ler-titulo")).toContainText("Faltam 1 palavra");
+
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  const dica = page.getByRole("dialog", { name: "pitfall" });
+  await expect(dica).toContainText("armadilha");
+  await expect(dica).toContainText("PÍT·fól");
+  expect(ref.explicar).toEqual([{ palavra: "pitfall" }]);
+
+  await dica.getByRole("button", { name: "Não sei esta · adicionar ao deck" }).click();
+  await expect(dica).toContainText("Adicionada ao deck");
+  expect(ref.adicionadas.map((i) => i.palavra)).toEqual(["pitfall"]);
+  expect(ref.adicionadas[0].trecho.en).toBe("The first **pitfall** is stale data.");
+  // A leitura recarregou: agora ela é do deck, tracejada, e o topo conta.
+  await expect(page.locator(".vc-pg-palavra.falta")).toHaveText(["pitfall", "stale"]);
+  await expect(page.locator(".vc-pg-ler-titulo")).toContainText("Faltam 2 palavras");
+  await expect(page.locator(".vc-pg-ler-pct")).toContainText("93%");
+
+  // Tocar de novo noutra palavra solta e depois voltar não chama a IA à toa.
+  await page.keyboard.press("Escape");
+  await expect(dica).toHaveCount(0);
+});
+
+test("ler a página: IA fora do ar ao tocar avisa sem travar", async ({ page }) => {
+  await abrir(page, { explicar: "erro" });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  const dica = page.getByRole("dialog", { name: "pitfall" });
+  await expect(dica).toContainText("A IA está indisponível agora.");
+  await expect(dica.getByRole("button", { name: /adicionar ao deck/ })).toHaveCount(0);
+});
+
+test("ler a página: com tudo aprendido o topo diz que a página está pronta", async ({ page }) => {
+  await abrir(page, { tudoAprendido: true });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await expect(page.locator(".vc-pg-ler-titulo")).toHaveText("Página pronta. As 3 palavras do deck estão aprendidas.");
+  await expect(page.locator(".vc-pg-palavra.falta")).toHaveCount(0);
+});
+
+test("colar texto de PDF junta as palavras partidas e dá pra desfazer", async ({ page }) => {
+  const ref = await abrir(page);
+  await abrirColar(page);
+  await page.getByLabel("Nome do deck").fill("Cap. 3 · pág. 42");
+  const sujo = "Every team eventually hits a wall: the database becomes the bottle- neck. Requests "
+    + "pile up, and some-\none suggests adding a cache. That trade-off is pre- and post-processing work.\n\n"
+    + "The first pitfall is stale data. Before you roll out a cache, think about it twice.";
+  const campo = page.getByLabel("Página do livro");
+  await campo.focus();
+  await campo.evaluate((el, texto) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", texto);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, sujo);
+
+  const limpo = await campo.inputValue();
+  expect(limpo).toContain("the bottleneck. Requests");
+  expect(limpo).toContain("and someone suggests");
+  expect(limpo).toContain("That trade-off is pre- and post-processing");   // hífen de verdade fica
+  const aviso = page.getByRole("status").filter({ hasText: "Arrumei o texto que veio do PDF" });
+  await expect(aviso).toContainText("juntei 2 palavras");
+  await expect(aviso).toContainText("bottle- neck → bottleneck");
+
+  await aviso.getByRole("button", { name: "Desfazer" }).click();
+  expect(await campo.inputValue()).toBe(sujo);
+  await expect(aviso).toHaveCount(0);
+
+  // Colar de novo e seguir: a IA recebe o texto arrumado.
+  await campo.fill("");
+  await campo.evaluate((el, texto) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", texto);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, sujo);
+  await page.getByRole("button", { name: "Escolher palavras com IA" }).click();
+  await expect(page.locator(".vc-pg-check")).toHaveCount(3);
+  expect(ref.analisar[0].texto).toContain("the bottleneck.");
 });
