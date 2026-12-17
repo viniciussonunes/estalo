@@ -251,6 +251,19 @@ Responda SOMENTE com um array JSON, na ordem em que as palavras aparecem na pág
 _PALAVRA_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 
 
+# Texto copiado de PDF vem com a hifenização da quebra de linha
+# ("organi- zation"). Mesma regra do app ao colar (arrumarTextoDoPdf);
+# aqui ela também conserta páginas salvas antes dessa limpeza existir.
+_NAO_JUNTAR = {"and", "or", "nor", "to", "as", "vs"}
+_QUEBRA_PDF = re.compile(r"([A-Za-z]{2,})-(?:[ \t]+|[ \t]*\r?\n[ \t]*)([a-z]+)")
+
+
+def arrumar_texto_do_pdf(texto: str) -> str:
+    def juntar(m: re.Match) -> str:
+        return m.group(0) if m.group(2) in _NAO_JUNTAR else m.group(1) + m.group(2)
+    return _QUEBRA_PDF.sub(juntar, texto or "")
+
+
 def contar_palavras(texto: str) -> int:
     return len(_PALAVRA_RE.findall(texto or ""))
 

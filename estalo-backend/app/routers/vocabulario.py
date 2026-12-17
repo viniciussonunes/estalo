@@ -26,7 +26,8 @@ from app.schemas.deck import DeckOut
 from app.services.ai import IAError
 from app.services.vocabulario import (
     MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
-    aprendida, contar_palavras, em_aprendizado, explicar_palavra_tocada, gerar_vocabulario,
+    aprendida, arrumar_texto_do_pdf, contar_palavras, em_aprendizado, explicar_palavra_tocada,
+    gerar_vocabulario,
     limpar_palavras,
     pct_conhecido, prever,
 )
@@ -186,7 +187,7 @@ def analisar(
     db: Session = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    texto = pedido.texto.strip()
+    texto = arrumar_texto_do_pdf(pedido.texto).strip()
     if len(texto) < PAGINA_MIN_CARACTERES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "Cole o texto da página (pelo menos algumas frases)")
@@ -214,7 +215,7 @@ def criar_deck(
         formato="vocabulario",
         novas_por_dia=pedido.novas_por_dia,
     )
-    texto = (pedido.pagina_texto or "").strip()
+    texto = arrumar_texto_do_pdf(pedido.pagina_texto or "").strip()
     if texto:
         deck.pagina_texto = texto
         deck.pagina_palavras = contar_palavras(texto)
@@ -391,7 +392,7 @@ def _resumo_pagina(deck: Deck, linhas) -> PaginaResumo | None:
               if not aprendida(review.fsrs if review else None) for f in _formas(card)]
     return PaginaResumo(
         livro=deck.folder.name if deck.folder else None,
-        conhece_pct=pct_conhecido(deck.pagina_texto or "", faltam, deck.pagina_palavras),
+        conhece_pct=pct_conhecido(arrumar_texto_do_pdf(deck.pagina_texto), faltam, deck.pagina_palavras),
     )
 
 
@@ -443,7 +444,7 @@ def leitura(
     return Leitura(
         titulo=deck.title,
         livro=resumo.livro,
-        texto=deck.pagina_texto or "",
+        texto=arrumar_texto_do_pdf(deck.pagina_texto),
         conhece_pct=resumo.conhece_pct,
         aprendidas=sum(p.estado == "aprendida" for p in palavras),
         palavras=palavras,
@@ -469,7 +470,7 @@ def explicar(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Este deck não tem página de livro")
     palavra = " ".join(pedido.palavra.split())
     try:
-        item = explicar_palavra_tocada(deck.pagina_texto or "", palavra, user_id, db)
+        item = explicar_palavra_tocada(arrumar_texto_do_pdf(deck.pagina_texto), palavra, user_id, db)
     except IAError as e:
         raise erro_http_de_ia(e, "explicar_palavra")
     if item is None:

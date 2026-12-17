@@ -301,3 +301,32 @@ def test_so_o_paragrafo_da_palavra_vai_pra_ia():
     assert servico.paragrafo_com(texto, "pitfall") == "The second one has a pitfall."
     assert servico.paragrafo_com(texto, "Pitfall") == "The second one has a pitfall."
     assert servico.paragrafo_com(texto, "pit") is None
+
+
+@pytest.mark.parametrize("bruto, arrumado", [
+    ("the organi- zation of code", "the organization of code"),
+    ("is consid-\nered a minor", "is considered a minor"),
+    ("read- and write-heavy", "read- and write-heavy"),   # elipse de verdade
+    ("Cloud-native apps", "Cloud-native apps"),            # hífen de verdade
+])
+def test_arrumar_texto_do_pdf(bruto, arrumado):
+    assert servico.arrumar_texto_do_pdf(bruto) == arrumado
+
+
+def test_pagina_salva_com_hifen_do_pdf_aparece_arrumada(client, auth, ia, monkeypatch, ia_tocada, db_session):
+    # Páginas coladas antes da limpeza ficaram com "organi- zation" no banco.
+    deck = _deck_com_pagina(client, auth, ia)
+    from app.models import Deck
+    d = db_session.get(Deck, deck["id"])
+    d.pagina_texto = PAGINA + " The organi- zation of code is often consid- ered minor."
+    db_session.commit()
+
+    texto = client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()["texto"]
+    assert "organization" in texto and "considered" in texto and "organi-" not in texto
+
+    pedidos, resposta, falsa = ia_tocada
+    resposta["valor"] = _item_pagina("organization", ["organization"], "The organization of code.")
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "organization"})
+    assert r.status_code == 200, r.text
+    assert "organization" in pedidos[0]["prompt"]["trecho_da_pagina"]
