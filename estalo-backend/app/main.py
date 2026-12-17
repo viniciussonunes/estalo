@@ -85,6 +85,10 @@ def _migrar():
             conn.execute(text(
                 "ALTER TABLE decks ADD COLUMN novas_por_dia INTEGER NOT NULL DEFAULT 10"
             ))
+        if "pagina_texto" not in colunas_decks:
+            conn.execute(text("ALTER TABLE decks ADD COLUMN pagina_texto TEXT"))
+        if "pagina_palavras" not in colunas_decks:
+            conn.execute(text("ALTER TABLE decks ADD COLUMN pagina_palavras INTEGER"))
         colunas_reviews = {c["name"] for c in inspector.get_columns("reviews")}
         if "fsrs" not in colunas_reviews:
             conn.execute(text("ALTER TABLE reviews ADD COLUMN fsrs JSON"))

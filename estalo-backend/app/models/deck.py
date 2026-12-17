@@ -6,8 +6,8 @@ Ex: dentro de "Autenticação" você tem o deck "Métodos de MFA".
 """
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, text
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, text
+from sqlalchemy.orm import Mapped, deferred, mapped_column, relationship
 
 from app.core.database import Base
 
@@ -40,6 +40,13 @@ class Deck(Base):
     novas_por_dia: Mapped[int] = mapped_column(
         Integer, nullable=False, default=10, server_default=text("10")
     )
+    # Deck feito a partir de uma página de livro ("Colar uma página"): o
+    # texto fica guardado pra tela "Ler a página". deferred -- só carrega
+    # quando alguém lê o atributo; listar decks não puxa o texto. O total
+    # de palavras é o sinal barato de que o deck TEM página (e o
+    # denominador da porcentagem que a pessoa já conhece).
+    pagina_texto: Mapped[str | None] = deferred(mapped_column(Text, nullable=True))
+    pagina_palavras: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     owner: Mapped["User"] = relationship(back_populates="decks")
     folder: Mapped["Folder | None"] = relationship(back_populates="decks")

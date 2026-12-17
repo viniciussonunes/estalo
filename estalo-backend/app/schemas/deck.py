@@ -30,5 +30,6 @@ class DeckOut(BaseModel):
     total_cards: int = 0
     memorization_pct: float = 0.0   # 0–100; fases: 0=Novo, 50=Validando, 100=Dominado
     formato: str = "padrao"          # "padrao" | "vocabulario"
+    tem_pagina: bool = False         # deck feito de uma página de livro (tela "Ler a página")
 
     model_config = {"from_attributes": True}

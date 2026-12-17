@@ -1,0 +1,214 @@
+"""Vocabulário a partir de uma página de livro: a IA escolhe, o Estalo pula
+o que a pessoa já estuda, e a tela "Ler a página" mostra quanto ela já sabe."""
+import json
+
+import pytest
+
+from app.models import Card, Folder
+from app.services import vocabulario as servico
+from tests.test_vocabulario import _criar, _proximo, _responder, auth, relogio  # noqa: F401
+
+PAGINA = (
+    "Every team eventually hits a wall: the database becomes the bottleneck. "
+    "Requests pile up, and someone suggests adding a cache. He pretended it was fine. "
+    "The first pitfall is stale data. Stale data is harmless for a catalog, "
+    "but not for a bank balance. Before you roll out a cache, think about it."
+)
+
+
+def _item_pagina(palavra, formas, trecho_en, traducao="tradução", fala="BÓ·tol·nek"):
+    return {
+        "palavra": palavra, "na_pagina": formas, "fala": fala, "classe": "substantivo",
+        "traducao": traducao,
+        "trecho": {"en": trecho_en, "pt": "Trecho em português."},
+        "frases": [{"en": f"New **{palavra}** here.", "pt": "Frase nova."},
+                   {"en": f"Another **{palavra}**.", "pt": "Outra."}],
+        "alerta": None, "combina": [],
+    }
+
+
+RESPOSTA_IA = [
+    _item_pagina("hit a wall", ["hits a wall", "hit a wall"], "Every team eventually hits a wall: the database…"),
+    _item_pagina("bottleneck", ["bottleneck", "bottlenecks"], "…the database becomes the **bottleneck**."),
+    _item_pagina("pretend", ["pretended"], "He **pretended** it was fine."),   # já estuda
+    _item_pagina("stale", ["stale", "Stale"], "The first pitfall is **stale** data.", fala="in·vÉ·li"),
+    _item_pagina("roll out", ["roll out"], "Before you **roll out** a cache, think about it."),
+    {"palavra": "quebrada"},                                                     # sem tradução
+]
+
+
+@pytest.fixture()
+def ia(monkeypatch):
+    pedidos = []
+
+    def falsa(prompt, *a, **kw):
+        pedidos.append(json.loads(prompt))
+        return json.dumps(RESPOSTA_IA)
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    return pedidos
+
+
+def _analisar(client, auth, texto=PAGINA):
+    r = client.post("/vocabulario/pagina", headers=auth, json={"texto": texto})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _criar_da_pagina(client, auth, itens, folder_id=None):
+    r = client.post("/vocabulario/decks", headers=auth, json={
+        "titulo": "Cap. 3 · pág. 42", "folder_id": folder_id, "itens": itens, "pagina_texto": PAGINA,
+    })
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+# ---------------------------------------------------------------- escolher
+
+def test_ia_escolhe_e_o_estalo_pula_o_que_ja_se_estuda(client, auth, ia):
+    _criar(client, auth, palavras=("pretend", "deadline"))
+    res = _analisar(client, auth)
+
+    assert [i["palavra"] for i in res["itens"]] == ["hit a wall", "bottleneck", "stale", "roll out"]
+    # A lista do que a pessoa já estuda foi junto no pedido...
+    assert set(ia[0]["ja_estuda"]) == {"pretend", "deadline"} and ia[0]["pagina"] == PAGINA
+    # ...e só aparece como "ficou de fora" o que está NESTA página.
+    assert res["ja_estuda"] == ["pretend"]
+
+
+def test_frase_do_livro_vem_primeiro_e_marcada(client, auth, ia):
+    itens = {i["palavra"]: i for i in _analisar(client, auth)["itens"]}
+    wall = itens["hit a wall"]
+    # A IA esqueceu de marcar: o Estalo marca a forma que está no trecho.
+    assert wall["trecho"]["en"] == "Every team eventually **hits a wall**: the database…"
+    assert wall["frases"][0] == wall["trecho"] and len(wall["frases"]) == 3
+    # Só ficam as formas que estão mesmo na página.
+    assert wall["na_pagina"] == ["hits a wall"]
+    assert itens["bottleneck"]["na_pagina"] == ["bottleneck"]
+
+
+def test_pronuncia_torta_some_em_vez_de_ensinar_errado(client, auth, ia):
+    itens = {i["palavra"]: i for i in _analisar(client, auth)["itens"]}
+    assert itens["stale"]["fala"] == ""
+    assert itens["bottleneck"]["fala"] == "BÓ·tol·nek"
+
+
+def test_porcentagem_conta_as_palavras_que_faltam(client, auth, ia):
+    res = _analisar(client, auth)
+    total = res["total_palavras"]
+    # hits a wall (3) + bottleneck (1) + pretended (1) + stale x2 + roll out (2) = 9
+    assert res["conhece_pct"] == round(100 * (1 - 9 / total))
+
+
+@pytest.mark.parametrize("texto", ["curto demais", "x" * (servico.PAGINA_MAX_CARACTERES + 1)])
+def test_texto_fora_do_tamanho_nem_chama_a_ia(client, auth, monkeypatch, texto):
+    monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: pytest.fail("não devia chamar a IA"))
+    r = client.post("/vocabulario/pagina", headers=auth, json={"texto": texto})
+    assert r.status_code == 422
+
+
+def test_ia_fora_do_ar_na_pagina_vira_503(client, auth, monkeypatch):
+    def quebra(*a, **k):
+        raise servico.IAError("caiu")
+    monkeypatch.setattr(servico, "_chamar_ia", quebra)
+    assert client.post("/vocabulario/pagina", headers=auth, json={"texto": PAGINA}).status_code == 503
+
+
+# ---------------------------------------------------------------- deck e revisão
+
+def test_deck_da_pagina_guarda_o_texto(client, auth, ia, db_session):
+    itens = _analisar(client, auth)["itens"]
+    deck = _criar_da_pagina(client, auth, itens)
+    assert deck["tem_pagina"] is True
+    comum = _criar(client, auth, palavras=("deadline",))
+    assert comum["tem_pagina"] is False
+    lista = {d["id"]: d for d in client.get("/decks", headers=auth).json()}
+    assert lista[deck["id"]]["tem_pagina"] is True and lista[comum["id"]]["tem_pagina"] is False
+    card = db_session.query(Card).filter(Card.deck_id == deck["id"]).order_by(Card.id).first()
+    assert card.vocab["trecho"]["en"].startswith("Every team")
+
+
+def test_revisao_mostra_a_frase_do_livro_e_depois_gira(client, auth, ia, relogio, db_session):
+    pasta = Folder(name="Caching na prática", owner_id=1)
+    db_session.add(pasta)
+    db_session.commit()
+    itens = _analisar(client, auth)["itens"]
+    deck = _criar_da_pagina(client, auth, itens, folder_id=pasta.id)
+
+    p = _proximo(client, auth, deck["id"])
+    assert p["card"]["palavra"] == "hit a wall"
+    assert p["card"]["do_livro"] is True
+    assert p["pagina"]["livro"] == "Caching na prática"
+
+    _responder(client, auth, p["card"]["card_id"], 1)   # errei: volta em 1 min
+    relogio["avancar"](minutes=2)
+    de_novo = _proximo(client, auth, deck["id"])
+    assert de_novo["card"]["card_id"] == p["card"]["card_id"]
+    assert de_novo["card"]["do_livro"] is False          # agora uma frase da IA
+
+
+def test_deck_de_palavras_digitadas_nao_tem_pagina(client, auth):
+    deck = _criar(client, auth)
+    assert _proximo(client, auth, deck["id"])["pagina"] is None
+    assert client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).status_code == 404
+
+
+# ---------------------------------------------------------------- ler a página
+
+def test_ler_a_pagina_acompanha_o_que_foi_aprendido(client, auth, ia, relogio):
+    analise = _analisar(client, auth)
+    itens = analise["itens"]
+    deck = _criar_da_pagina(client, auth, itens)
+
+    antes = client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()
+    assert antes["texto"] == PAGINA and antes["aprendidas"] == 0
+    assert {p["estado"] for p in antes["palavras"]} == {"nova"}
+    assert antes["conhece_pct"] == analise["conhece_pct"]
+    # Analisar a mesma página de novo: agora tudo já é "já estuda".
+    assert _analisar(client, auth)["itens"] == []
+
+    # "Fácil" numa palavra nova pula os minutos: já sai aprendida.
+    stale = next(c for c in itens if c["palavra"] == "stale")
+    while (p := _proximo(client, auth, deck["id"]))["card"]["palavra"] != "stale":
+        _responder(client, auth, p["card"]["card_id"], 3)   # bom: fica aprendendo
+    _responder(client, auth, p["card"]["card_id"], 4)
+
+    depois = client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()
+    estados = {p["palavra"]: p["estado"] for p in depois["palavras"]}
+    assert estados["stale"] == "aprendida"
+    assert estados["hit a wall"] == "aprendendo"
+    assert depois["aprendidas"] == 1
+    # stale aparece 2 vezes: a página ficou 2 palavras mais conhecida.
+    total = antes["conhece_pct"]
+    assert depois["conhece_pct"] > total
+    assert next(p for p in depois["palavras"] if p["palavra"] == "stale")["formas"] == stale["na_pagina"]
+    # A tela final da sessão usa o mesmo número.
+    assert _proximo(client, auth, deck["id"])["pagina"]["conhece_pct"] == depois["conhece_pct"]
+
+
+def test_leitura_de_deck_de_outra_pessoa_e_404(client, auth, ia):
+    from tests.test_gravacao_no_servidor import _autenticar
+    deck = _criar_da_pagina(client, auth, _analisar(client, auth)["itens"])
+    outro = _autenticar(client, "outra@estalo.dev")
+    assert client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=outro).status_code == 404
+
+
+# ---------------------------------------------------------------- regras puras
+
+@pytest.mark.parametrize("fala,ok", [
+    ("pri·TÉND", True), ("PÁIL ÁP", True), ("RÚL ov THAM", True), ("ÉK·tchu·a·li", True),
+    ("in·vÉ·li·DÉI·shon", False),   # sílaba metade maiúscula
+    ("SÁ·tōl", False),              # letra que não é do português
+    ("RÁ·ðer ðan", False),          # idem (ð), visto na IA de verdade
+    ("DI·fren·S", False),           # sílaba sem vogal
+    ("tudo minúsculo", False),      # sem sílaba tônica
+    ("/prɪˈtɛnd/", False),          # IPA
+])
+def test_regra_da_pronuncia_escrita(fala, ok):
+    assert (servico._fala_valida(fala) == fala) is ok
+
+
+def test_ja_estuda_reconhece_flexoes_simples():
+    texto = "She pretended to work. Deadlines matter. We figured it out."
+    assert servico.ja_estuda_na_pagina(texto, ["pretend", "deadline", "figure out", "actually"]) == [
+        "pretend", "deadline",
+    ]

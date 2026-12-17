@@ -25,7 +25,9 @@ from app.routers.study import _agora_utc, _data_no_fuso
 from app.schemas.deck import DeckOut
 from app.services.ai import IAError
 from app.services.vocabulario import (
-    MAX_PALAVRAS, em_aprendizado, gerar_vocabulario, limpar_palavras, prever,
+    MAX_PALAVRAS, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
+    aprendida, contar_palavras, em_aprendizado, gerar_vocabulario, limpar_palavras,
+    pct_conhecido, prever,
 )
 
 router = APIRouter(prefix="/vocabulario", tags=["Vocabulário"])
@@ -49,6 +51,10 @@ class ItemVocab(BaseModel):
     frases: list[Frase] = Field(min_length=1, max_length=5)
     alerta: str | None = Field(None, max_length=200)
     combina: list[str] = Field(default_factory=list, max_length=3)
+    # Só nas palavras tiradas de uma página de livro: a frase da página (que
+    # também é frases[0]) e as formas exatas em que a palavra aparece nela.
+    trecho: Frase | None = None
+    na_pagina: list[str] = Field(default_factory=list, max_length=10)
 
 
 class GerarPedido(BaseModel):
@@ -64,6 +70,22 @@ class CriarDeckPedido(BaseModel):
     folder_id: int | None = None
     novas_por_dia: int = Field(10, ge=1, le=50)
     itens: list[ItemVocab] = Field(min_length=1, max_length=200)
+    # Deck feito de uma página de livro: o texto fica guardado pra "Ler a página".
+    pagina_texto: str | None = Field(None, max_length=PAGINA_MAX_CARACTERES)
+
+
+class PaginaPedido(BaseModel):
+    # Sem max_length aqui de propósito: texto longo demais vira 422 com uma
+    # mensagem que a pessoa entende (ver analisar), não o erro genérico.
+    texto: str
+
+
+class PaginaResposta(BaseModel):
+    itens: list[ItemVocab]
+    total_palavras: int
+    conhece_pct: int
+    # Palavras desta página que a pessoa já estuda em outro deck (ficaram de fora).
+    ja_estuda: list[str]
 
 
 class CardVocab(BaseModel):
@@ -76,6 +98,8 @@ class CardVocab(BaseModel):
     alerta: str | None
     combina: list[str]
     nova: bool
+    # A frase mostrada é a da página do livro (não uma das inventadas pela IA).
+    do_livro: bool = False
 
 
 class Contadores(BaseModel):
@@ -94,6 +118,17 @@ class Proximo(BaseModel):
     # Segundos até a palavra voltar, por botão: {"1": 60, "2": 330, ...}
     previsao: dict[str, int] | None = None
     contadores: Contadores
+    # Só em deck feito de uma página: o nome da pasta (o livro) e quanto da
+    # página a pessoa já conhece agora -- a tela final convida a ler.
+    pagina: "PaginaResumo | None" = None
+
+
+class PaginaResumo(BaseModel):
+    livro: str | None
+    conhece_pct: int
+
+
+Proximo.model_rebuild()
 
 
 def _deck_vocab(deck_id: int, user_id: int, db: Session) -> Deck:
@@ -126,6 +161,44 @@ def gerar(
     return GerarResposta(itens=itens)
 
 
+def _palavras_que_estuda(user_id: int, db: Session) -> list[str]:
+    """Todas as palavras dos decks de vocabulário da pessoa, das mais
+    recentes pras mais antigas (as recentes vão primeiro no pedido pra IA)."""
+    linhas = (
+        db.query(Card.front)
+        .join(Deck, Deck.id == Card.deck_id)
+        .filter(Deck.owner_id == user_id, Deck.formato == "vocabulario")
+        .order_by(Card.id.desc())
+        .all()
+    )
+    vistas, saida = set(), []
+    for (front,) in linhas:
+        if front and front.lower() not in vistas:
+            vistas.add(front.lower())
+            saida.append(front)
+    return saida
+
+
+@router.post("/pagina", response_model=PaginaResposta)
+def analisar(
+    pedido: PaginaPedido,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    texto = pedido.texto.strip()
+    if len(texto) < PAGINA_MIN_CARACTERES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Cole o texto da página (pelo menos algumas frases)")
+    if len(texto) > PAGINA_MAX_CARACTERES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Texto longo demais: cole uma página por vez")
+    try:
+        resultado = analisar_pagina(texto, _palavras_que_estuda(user_id, db), user_id, db)
+    except IAError as e:
+        raise erro_http_de_ia(e, "analisar_pagina")
+    return PaginaResposta(**resultado)
+
+
 @router.post("/decks", response_model=DeckOut, status_code=status.HTTP_201_CREATED)
 def criar_deck(
     pedido: CriarDeckPedido,
@@ -140,6 +213,10 @@ def criar_deck(
         formato="vocabulario",
         novas_por_dia=pedido.novas_por_dia,
     )
+    texto = (pedido.pagina_texto or "").strip()
+    if texto:
+        deck.pagina_texto = texto
+        deck.pagina_palavras = contar_palavras(texto)
     db.add(deck)
     db.flush()
     total = _salvar_palavras(deck, pedido.itens, set(), db)
@@ -148,7 +225,7 @@ def criar_deck(
     return DeckOut(
         id=deck.id, title=deck.title, description=deck.description,
         folder_id=deck.folder_id, formato=deck.formato, created_at=deck.created_at,
-        total_cards=total,
+        total_cards=total, tem_pagina=deck.pagina_palavras is not None,
     )
 
 
@@ -248,6 +325,7 @@ def proximo(
     aprendendo.sort(key=lambda cr: cr[1].due_date)
     revisar.sort(key=lambda cr: cr[1].due_date)
     contadores = Contadores(novas=len(novas), aprendendo=len(aprendendo), revisar=len(revisar))
+    pagina = _resumo_pagina(deck, linhas)
 
     # Ordem: passo de minutos que já venceu > revisão do dia > palavra nova
     # > passo de minutos que vence logo (até 20 min).
@@ -265,8 +343,8 @@ def proximo(
         if aprendendo:
             falta = round((aprendendo[0][1].due_date - agora).total_seconds())
             return Proximo(concluido=True, motivo="aguardando", volta_em_s=max(0, falta),
-                           contadores=contadores)
-        return Proximo(concluido=True, motivo="sem_cards", contadores=contadores)
+                           contadores=contadores, pagina=pagina)
+        return Proximo(concluido=True, motivo="sem_cards", contadores=contadores, pagina=pagina)
 
     card, review = escolhido
     vocab = card.vocab or {}
@@ -292,7 +370,80 @@ def proximo(
             alerta=vocab.get("alerta"),
             combina=vocab.get("combina") or [],
             nova=review is None,
+            do_livro=bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en"),
         ),
         previsao={str(k): v for k, v in prever(review.fsrs if review else None, agora).items()},
         contadores=contadores,
+        pagina=pagina,
+    )
+
+
+def _formas(card: Card) -> list[str]:
+    vocab = card.vocab or {}
+    return vocab.get("na_pagina") or [vocab.get("palavra") or card.front]
+
+
+def _resumo_pagina(deck: Deck, linhas) -> PaginaResumo | None:
+    if deck.pagina_palavras is None:
+        return None
+    faltam = [f for card, review in linhas
+              if not aprendida(review.fsrs if review else None) for f in _formas(card)]
+    return PaginaResumo(
+        livro=deck.folder.name if deck.folder else None,
+        conhece_pct=pct_conhecido(deck.pagina_texto or "", faltam, deck.pagina_palavras),
+    )
+
+
+class PalavraNaPagina(BaseModel):
+    palavra: str
+    traducao: str
+    fala: str
+    formas: list[str]
+    estado: str  # "aprendida" | "aprendendo" | "nova"
+
+
+class Leitura(BaseModel):
+    titulo: str
+    livro: str | None
+    texto: str
+    conhece_pct: int
+    aprendidas: int
+    palavras: list[PalavraNaPagina]
+
+
+@router.get("/decks/{deck_id}/leitura", response_model=Leitura)
+def leitura(
+    deck_id: int,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    deck = _deck_vocab(deck_id, user_id, db)
+    if deck.pagina_palavras is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Este deck não tem página de livro")
+    linhas = (
+        db.query(Card, Review)
+        .outerjoin(Review, (Review.card_id == Card.id) & (Review.user_id == user_id))
+        .filter(Card.deck_id == deck_id)
+        .order_by(Card.id)
+        .all()
+    )
+    palavras = []
+    for card, review in linhas:
+        vocab = card.vocab or {}
+        estado = review.fsrs if review else None
+        palavras.append(PalavraNaPagina(
+            palavra=vocab.get("palavra") or card.front,
+            traducao=vocab.get("traducao") or card.back,
+            fala=vocab.get("fala") or "",
+            formas=_formas(card),
+            estado="aprendida" if aprendida(estado) else ("nova" if review is None else "aprendendo"),
+        ))
+    resumo = _resumo_pagina(deck, linhas)
+    return Leitura(
+        titulo=deck.title,
+        livro=resumo.livro,
+        texto=deck.pagina_texto or "",
+        conhece_pct=resumo.conhece_pct,
+        aprendidas=sum(p.estado == "aprendida" for p in palavras),
+        palavras=palavras,
     )
