@@ -1,0 +1,12 @@
+# O que NÃO sobe pra Vercel no `vercel --prod` desta pasta.
+# A CLI não lê o .gitignore: sem esta lista, o .env (com as chaves) e o
+# banco local iam junto no código-fonte de cada deploy. Em produção as
+# variáveis vêm do painel da Vercel, nunca deste arquivo.
+.env
+.env.*
+!.env.example
+*.db
+.venv/
+.pytest_cache/
+__pycache__/
+.vercel/
