@@ -226,15 +226,7 @@ MAX_PALAVRAS_PAGINA = 40
 # que isso só aumenta o pedido; o filtro de depois pega o resto.
 _MAX_JA_ESTUDA_NO_PEDIDO = 400
 
-_INSTRUCAO_PAGINA = """Você é professor de inglês para brasileiros de nível intermediário (B1-B2) que leem livros de tecnologia.
-Objetivo: depois de memorizar as palavras que você escolher, o aluno deve conseguir ler ESTA página com fluidez, conhecendo cerca de 98% das palavras.
-Por isso, escolha TODAS as palavras e expressões da página que um leitor B1-B2 provavelmente não conhece e que atrapalhariam a leitura, e só elas. A quantidade depende da página: uma página fácil pode ter 3 a 6, uma densa pode passar de 20. Não invente palavras só pra encher.
-- inclua termos técnicos que também têm sentido no dia a dia, expressões fixas e phrasal verbs (ex: rule of thumb, roll out, hit a wall)
-- ignore palavras básicas, nomes próprios e cognatos que um brasileiro entende de cara (ex: database, network, memory, invalidation, expiration)
-- ignore as palavras que o aluno JÁ ESTUDA (lista recebida em "ja_estuda")
-- devolva a palavra na forma de dicionário (verbo no infinitivo, substantivo no singular)
-Para cada uma, um objeto JSON com:
-- "palavra"
+_CAMPOS_PAGINA = """- "palavra"
 - "na_pagina": lista com cada forma exata em que ela aparece no texto (ex: para "hit a wall": ["hits a wall"])
 - "fala": como um brasileiro leria em voz alta, só com letras do português (sem símbolos fonéticos), sílabas separadas por "·", a sílaba tônica EM MAIÚSCULAS, palavras separadas por espaço. Ex: pretend -> "pri·TÉND", pile up -> "PÁIL ÁP", subtle -> "SÁ·tou", harmless -> "RÁRM·les"
 - "classe" (em português)
@@ -243,7 +235,17 @@ Para cada uma, um objeto JSON com:
 - "frases": exatamente 2 frases NOVAS, fora do livro, do dia a dia ou do trabalho, {"en","pt"}, palavra marcada com ** no "en"
 - "alerta": falso cognato ou confusão comum para brasileiros, frase curta em português; senão null
 - "combina": até 3 combinações comuns em inglês
-Todo o texto em português: ortografia e concordância corretas, sem palavras em espanhol. Fora da marcação ** no "en", não use asteriscos nem MAIÚSCULAS para ênfase.
+Todo o texto em português: ortografia e concordância corretas, sem palavras em espanhol. Fora da marcação ** no "en", não use asteriscos nem MAIÚSCULAS para ênfase."""
+
+_INSTRUCAO_PAGINA = """Você é professor de inglês para brasileiros de nível intermediário (B1-B2) que leem livros de tecnologia.
+Objetivo: depois de memorizar as palavras que você escolher, o aluno deve conseguir ler ESTA página com fluidez, conhecendo cerca de 98% das palavras.
+Por isso, escolha TODAS as palavras e expressões da página que um leitor B1-B2 provavelmente não conhece e que atrapalhariam a leitura, e só elas. A quantidade depende da página: uma página fácil pode ter 3 a 6, uma densa pode passar de 20. Não invente palavras só pra encher.
+- inclua termos técnicos que também têm sentido no dia a dia, expressões fixas e phrasal verbs (ex: rule of thumb, roll out, hit a wall)
+- ignore palavras básicas, nomes próprios e cognatos que um brasileiro entende de cara (ex: database, network, memory, invalidation, expiration)
+- ignore as palavras que o aluno JÁ ESTUDA (lista recebida em "ja_estuda")
+- devolva a palavra na forma de dicionário (verbo no infinitivo, substantivo no singular)
+Para cada uma, um objeto JSON com:
+""" + _CAMPOS_PAGINA + """
 Responda SOMENTE com um array JSON, na ordem em que as palavras aparecem na página."""
 
 _PALAVRA_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
@@ -367,3 +369,58 @@ def analisar_pagina(texto: str, conhecidas: list[str], user_id: int, db: Session
         "conhece_pct": pct_conhecido(texto, [f for i in validos for f in i["na_pagina"]], total),
         "ja_estuda": ja_estuda_na_pagina(texto, conhecidas),
     }
+
+
+# ---------------------------------------------------------------------------
+# Tocar numa palavra que a IA deixou de fora, na tela "Ler a página"
+# ---------------------------------------------------------------------------
+
+_INSTRUCAO_TOCADA = """Você é professor de inglês para brasileiros de nível intermediário (B1-B2) que leem livros de tecnologia.
+O aluno está lendo o trecho recebido em "trecho_da_pagina" e tocou numa palavra que não entendeu ("tocou").
+Explique essa palavra NO SENTIDO EM QUE APARECE no trecho. Se ela fizer parte de uma expressão fixa ou phrasal verb ali (ex: tocou "rather" em "rather than"), explique a expressão inteira.
+Devolva a palavra na forma de dicionário (verbo no infinitivo, substantivo no singular).
+Responda SOMENTE com UM objeto JSON com:
+""" + _CAMPOS_PAGINA
+
+MAX_TOCADA = 40
+# Quem tocou está no meio da leitura, esperando: modelo leve (o mesmo do
+# Tutor). Medido 2026-12-17 na página de teste: flash levava 8-16 s.
+MODELO_TOCADA = "gemini-2.5-flash-lite"
+
+
+def paragrafo_com(texto: str, forma: str) -> str | None:
+    """O parágrafo da página onde a forma aparece primeiro -- é só ele que
+    vai pra IA (mais rápido e mais barato que a página inteira)."""
+    for par in re.split(r"\n\s*\n", texto):
+        if _forma_re(forma).search(par):
+            return par.strip()
+    return None
+
+
+def explicar_palavra_tocada(texto: str, tocada: str, user_id: int, db: Session) -> dict | None:
+    """Card completo de uma palavra da página que a pessoa tocou na leitura,
+    com a frase do livro como primeiro exemplo. None se a palavra não está
+    na página. Pode lançar IAError."""
+    paragrafo = paragrafo_com(texto, tocada)
+    if paragrafo is None:
+        return None
+    bruto = _chamar_ia(
+        json.dumps({"tocou": tocada, "trecho_da_pagina": paragrafo}, ensure_ascii=False),
+        user_id, db, timeout=25, instrucao_sistema=_INSTRUCAO_TOCADA, desabilitar_thinking=True,
+        model=MODELO_TOCADA,
+    )
+    try:
+        dado = json.loads(_limpar_json(bruto))
+    except json.JSONDecodeError as e:
+        raise IAError("A IA não devolveu um JSON válido") from e
+    if isinstance(dado, list) and dado:
+        dado = dado[0]
+    if not isinstance(dado, dict):
+        raise IAError("A IA não devolveu a palavra")
+    # A forma tocada vale sempre: a IA às vezes só devolve a de dicionário
+    # ("remove"), que não está escrita na página ("removes").
+    dado = {**dado, "na_pagina": [*(dado.get("na_pagina") or []), tocada]}
+    item = _validar_item_pagina(dado, texto)
+    if item is None:
+        raise IAError("A IA não devolveu a palavra")
+    return item

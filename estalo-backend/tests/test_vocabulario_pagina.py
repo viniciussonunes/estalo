@@ -212,3 +212,92 @@ def test_ja_estuda_reconhece_flexoes_simples():
     assert servico.ja_estuda_na_pagina(texto, ["pretend", "deadline", "figure out", "actually"]) == [
         "pretend", "deadline",
     ]
+
+
+# ---------------------------------------------------------------- tocar numa palavra de fora
+
+def _deck_com_pagina(client, auth, ia):
+    itens = [i for i in _analisar(client, auth)["itens"] if i["palavra"] == "bottleneck"]
+    return _criar_da_pagina(client, auth, itens)
+
+
+@pytest.fixture()
+def ia_tocada(monkeypatch):
+    """Depois de criar o deck, a IA passa a responder o toque numa palavra."""
+    pedidos, resposta = [], {}
+
+    def falsa(prompt, *a, **kw):
+        pedidos.append({"prompt": json.loads(prompt), "instrucao": kw.get("instrucao_sistema")})
+        return json.dumps(resposta["valor"])
+    return pedidos, resposta, falsa
+
+
+def test_tocar_explica_e_adicionar_entra_no_deck_e_na_leitura(client, auth, ia, monkeypatch, ia_tocada):
+    deck = _deck_com_pagina(client, auth, ia)
+    antes = client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()
+
+    pedidos, resposta, falsa = ia_tocada
+    resposta["valor"] = _item_pagina("pitfall", ["pitfall"], "The first pitfall is stale data.", traducao="armadilha")
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "pitfall"})
+    assert r.status_code == 200, r.text
+    item = r.json()
+    assert pedidos[0]["prompt"] == {"tocou": "pitfall", "trecho_da_pagina": PAGINA}
+    assert "tocou" in pedidos[0]["instrucao"]
+    assert item["traducao"] == "armadilha" and item["na_pagina"] == ["pitfall"]
+    assert item["trecho"]["en"] == "The first **pitfall** is stale data." == item["frases"][0]["en"]
+    # Explicar não grava nada.
+    assert client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json() == antes
+
+    r = client.post(f"/vocabulario/decks/{deck['id']}/palavras", headers=auth, json={"itens": [item]})
+    assert r.json() == {"adicionadas": 1, "repetidas": 0}
+    depois = client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()
+    nova = next(p for p in depois["palavras"] if p["palavra"] == "pitfall")
+    assert nova["estado"] == "nova" and nova["formas"] == ["pitfall"]
+    assert depois["conhece_pct"] < antes["conhece_pct"]
+
+
+def test_palavra_tocada_flexionada_vale_mesmo_se_a_ia_der_so_o_infinitivo(client, auth, ia, monkeypatch, ia_tocada):
+    deck = _deck_com_pagina(client, auth, ia)
+    _, resposta, falsa = ia_tocada
+    # A IA devolve em lista e sem a forma da página: o Estalo aceita.
+    resposta["valor"] = [_item_pagina("suggest", [], "Someone **suggests** adding a cache.")]
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    item = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth,
+                       json={"palavra": " suggests "}).json()
+    assert item["palavra"] == "suggest" and item["na_pagina"] == ["suggests"]
+
+
+def test_tocar_palavra_que_nao_esta_na_pagina_nem_chama_a_ia(client, auth, ia, monkeypatch):
+    deck = _deck_com_pagina(client, auth, ia)
+    monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: pytest.fail("não devia chamar a IA"))
+    r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "kubernetes"})
+    assert r.status_code == 422
+
+
+def test_tocar_com_a_ia_fora_do_ar_vira_503(client, auth, ia, monkeypatch):
+    deck = _deck_com_pagina(client, auth, ia)
+
+    def quebra(*a, **k):
+        raise servico.IAError("caiu")
+    monkeypatch.setattr(servico, "_chamar_ia", quebra)
+    assert client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth,
+                       json={"palavra": "pitfall"}).status_code == 503
+
+
+def test_tocar_em_deck_sem_pagina_ou_de_outra_pessoa_e_404(client, auth, ia):
+    from tests.test_gravacao_no_servidor import _autenticar
+    comum = _criar(client, auth, palavras=("deadline",))
+    assert client.post(f"/vocabulario/decks/{comum['id']}/explicar", headers=auth,
+                       json={"palavra": "deadline"}).status_code == 404
+    deck = _deck_com_pagina(client, auth, ia)
+    outro = _autenticar(client, "outra@estalo.dev")
+    assert client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=outro,
+                       json={"palavra": "pitfall"}).status_code == 404
+
+
+def test_so_o_paragrafo_da_palavra_vai_pra_ia():
+    texto = "First paragraph about caching.\n\nThe second one has a pitfall.\n\nThird."
+    assert servico.paragrafo_com(texto, "pitfall") == "The second one has a pitfall."
+    assert servico.paragrafo_com(texto, "Pitfall") == "The second one has a pitfall."
+    assert servico.paragrafo_com(texto, "pit") is None

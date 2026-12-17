@@ -25,8 +25,9 @@ from app.routers.study import _agora_utc, _data_no_fuso
 from app.schemas.deck import DeckOut
 from app.services.ai import IAError
 from app.services.vocabulario import (
-    MAX_PALAVRAS, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
-    aprendida, contar_palavras, em_aprendizado, gerar_vocabulario, limpar_palavras,
+    MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
+    aprendida, contar_palavras, em_aprendizado, explicar_palavra_tocada, gerar_vocabulario,
+    limpar_palavras,
     pct_conhecido, prever,
 )
 
@@ -447,3 +448,30 @@ def leitura(
         aprendidas=sum(p.estado == "aprendida" for p in palavras),
         palavras=palavras,
     )
+
+
+class TocadaPedido(BaseModel):
+    palavra: str = Field(min_length=1, max_length=MAX_TOCADA)
+
+
+@router.post("/decks/{deck_id}/explicar", response_model=ItemVocab)
+def explicar(
+    deck_id: int,
+    pedido: TocadaPedido,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """Explica uma palavra da página que a IA deixou de fora e a pessoa
+    tocou na leitura. Não grava nada: se ela quiser, o app manda o item pro
+    POST /decks/{id}/palavras de sempre."""
+    deck = _deck_vocab(deck_id, user_id, db)
+    if deck.pagina_palavras is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Este deck não tem página de livro")
+    palavra = " ".join(pedido.palavra.split())
+    try:
+        item = explicar_palavra_tocada(deck.pagina_texto or "", palavra, user_id, db)
+    except IAError as e:
+        raise erro_http_de_ia(e, "explicar_palavra")
+    if item is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Essa palavra não está na página")
+    return item
