@@ -23,7 +23,7 @@ const MSGS_IA = [
   "Finalizando a formatação dos cards...",
 ];
 
-export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar, aoRevelar, aoOuvir, aoVocabulario, aoAdicionarPalavras }) {
+export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar, aoRevelar, aoOuvir, aoVocabulario, aoAdicionarPalavras, aoLerPagina }) {
   const vocabulario = deck.formato === "vocabulario";
   const [cards, setCards]         = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -231,7 +231,12 @@ export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar
             // Deck de palavras: a revisão própria (4 botões, FSRS) decide o
             // que entra hoje -- novas com limite diário, aprendendo, vencidas.
             <>
-              <button className="botao-modo-ghost" onClick={aoAdicionarPalavras}>+ Palavras</button>
+              {deck.tem_pagina ? (
+                // Deck de uma página de livro: o que importa é voltar a ler.
+                <button className="botao-modo-ghost" onClick={aoLerPagina}>📖 Ler a página</button>
+              ) : (
+                <button className="botao-modo-ghost" onClick={aoAdicionarPalavras}>+ Palavras</button>
+              )}
               <button className="botao-principal botao-modo-primary" onClick={aoVocabulario}>
                 Revisar palavras
               </button>

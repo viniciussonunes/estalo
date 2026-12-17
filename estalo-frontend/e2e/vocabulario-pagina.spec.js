@@ -1,0 +1,217 @@
+/**
+ * Vocabulário a partir de uma página de livro (desde 16/12/2026).
+ *
+ * O que estes testes seguram (ver PaginaDoLivro e LerPagina em
+ * pages/Vocabulario.jsx):
+ *   - colar: a IA escolhe, tudo vem marcado, a pessoa só desmarca; o que vai
+ *     pro servidor são as marcadas + o texto da página;
+ *   - revisão: a frase do livro mostra de onde veio; o fim da sessão convida
+ *     a ler a página com a porcentagem que a pessoa já conhece;
+ *   - ler a página: aprendidas e ainda aprendendo sublinhadas diferente,
+ *     tocar mostra a tradução.
+ *
+ * Não depende do backend: a API é simulada aqui.
+ */
+import { test, expect } from "@playwright/test";
+
+const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes|vocabulario)(\/|$)/;
+const DECK = {
+  id: 77, title: "Cap. 3 · pág. 42", description: null, folder_id: 5, formato: "vocabulario",
+  tem_pagina: true, created_at: "2026-12-01T00:00:00", total_cards: 3, memorization_pct: 0,
+};
+const PAGINA = "Every team eventually hits a wall: the database becomes the bottleneck. "
+  + "Requests pile up, and someone suggests adding a cache.\n\n"
+  + "The first pitfall is stale data. Before you roll out a cache, think about it twice.";
+
+const ITENS = [
+  { palavra: "hit a wall", na_pagina: ["hits a wall"], traducao: "chegar a um limite", fala: "HIT a UÓL", classe: "expressão",
+    trecho: { en: "Every team eventually **hits a wall**.", pt: "Todo time chega a um limite." } },
+  { palavra: "bottleneck", na_pagina: ["bottleneck"], traducao: "gargalo", fala: "BÓ·tol·nek", classe: "substantivo",
+    trecho: { en: "…the database becomes the **bottleneck**.", pt: "…o banco vira o gargalo." } },
+  { palavra: "stale", na_pagina: ["stale"], traducao: "desatualizado", fala: "STÉIL", classe: "adjetivo",
+    trecho: { en: "The first pitfall is **stale** data.", pt: "O primeiro perigo são dados desatualizados." } },
+].map((i) => ({ ...i, frases: [i.trecho, { en: `New **${i.palavra}**.`, pt: "Nova." }], alerta: null, combina: [] }));
+
+function tokenFalso() {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: "1", exp: 9999999999 })}.assinatura-de-teste`;
+}
+
+async function abrir(page, { analise = "ok", fila = null } = {}) {
+  const ref = { analisar: [], criado: null, respostas: [] };
+  const cartas = fila ?? [{
+    card_id: 1, palavra: "stale", traducao: "desatualizado", fala: "STÉIL", classe: "adjetivo",
+    frase: ITENS[2].trecho, alerta: null, combina: [], nova: true, do_livro: true,
+  }];
+  await page.route("**/*", async (route) => {
+    const req = route.request();
+    const p = new URL(req.url()).pathname;
+    if (!["xhr", "fetch"].includes(req.resourceType()) || !CAMINHOS_API.test(p)) return route.continue();
+    const json = (c, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(c) });
+    if (p === "/auth/me") return json({ id: 1, email: "estudante@estalo.dev" });
+    if (p === "/folders") return json([{ id: 5, name: "Caching na prática", parent_id: null }]);
+    if (p === "/decks") return json([DECK]);
+    if (p === "/notificacoes") return json({ revisoes: { total: 0, criticos: 0 }, itens: [] });
+    if (p === "/study/streak") return json({ current_streak: 0, longest_streak: 0 });
+    if (p === "/vocabulario/pagina") {
+      ref.analisar.push(req.postDataJSON());
+      if (analise === "erro") return json({ detail: "A IA está indisponível agora." }, 503);
+      return json({ itens: ITENS, total_palavras: 40, conhece_pct: 88, ja_estuda: ["trade-off", "overhead"] });
+    }
+    if (p === "/vocabulario/decks") {
+      ref.criado = req.postDataJSON();
+      return json({ ...DECK, id: 91, title: ref.criado.titulo }, 201);
+    }
+    if (p === `/vocabulario/decks/${DECK.id}/proximo`) {
+      const contadores = { novas: cartas.length, aprendendo: 0, revisar: 0 };
+      const pagina = { livro: "Caching na prática", conhece_pct: cartas.length ? 88 : 96 };
+      if (!cartas.length) return json({ concluido: true, motivo: "sem_cards", contadores, pagina });
+      return json({ concluido: false, card: cartas[0], previsao: { 1: 60, 2: 360, 3: 600, 4: 777600 }, contadores, pagina });
+    }
+    if (p.match(/^\/study\/cards\/\d+\/answer$/)) {
+      ref.respostas.push(req.postDataJSON());
+      cartas.shift();
+      return json({ card_id: 1, interval: 0, ease_factor: 2.5, repetitions: 0, next_due: "2026-12-16T15:10:00", status: "novo" });
+    }
+    if (p === `/vocabulario/decks/${DECK.id}/leitura`) {
+      return json({
+        titulo: DECK.title, livro: "Caching na prática", texto: PAGINA, conhece_pct: 96, aprendidas: 2,
+        palavras: [
+          { palavra: "hit a wall", traducao: "chegar a um limite", fala: "HIT a UÓL", formas: ["hits a wall"], estado: "aprendida" },
+          { palavra: "bottleneck", traducao: "gargalo", fala: "BÓ·tol·nek", formas: ["bottleneck"], estado: "aprendida" },
+          { palavra: "stale", traducao: "desatualizado", fala: "STÉIL", formas: ["stale"], estado: "aprendendo" },
+        ],
+      });
+    }
+    return json({});
+  });
+  await page.goto("/login");
+  await page.evaluate((t) => {
+    localStorage.setItem("estalo_token", t);
+    localStorage.setItem("estalo_ultimo_usuario", JSON.stringify({ id: 1, email: "estudante@estalo.dev" }));
+  }, tokenFalso());
+  return ref;
+}
+
+// Caminho de quem estuda um livro: entra na pasta do livro e cria o deck lá.
+async function abrirColar(page) {
+  await page.goto("/");
+  await page.locator("text=Caching na prática >> visible=true").first().click();
+  await page.getByRole("button", { name: /Novo Deck/ }).first().click();
+  await page.getByRole("button", { name: "Montar deck de palavras" }).click();
+  await expect(page.getByRole("heading", { name: "Que palavras você quer aprender?" })).toBeVisible();
+  await page.getByRole("tab", { name: "Colar uma página" }).click();
+  await expect(page.getByLabel("Página do livro")).toBeVisible();
+}
+
+async function abrirDeck(page) {
+  await page.goto("/");
+  await page.locator("text=Caching na prática >> visible=true").first().click();
+  await page.getByText(DECK.title).first().click();
+  await expect(page).toHaveURL(/\/deck\/77$/);
+}
+
+test("colar uma página: a IA escolhe, tudo vem marcado, e salva as marcadas com o texto", async ({ page }) => {
+  const ref = await abrir(page);
+  await abrirColar(page);
+  await page.getByLabel("Nome do deck").fill("Cap. 3 · pág. 42");
+  await page.getByLabel("Página do livro").fill(PAGINA);
+  await page.getByRole("button", { name: "Escolher palavras com IA" }).click();
+
+  await expect(page.getByText("Para ler esta página com fluidez:")).toContainText("3 palavras");
+  await expect(page.getByText("Você já conhece ~88%")).toBeVisible();
+  await expect(page.locator(".vc-pg-pulou code")).toHaveText(["trade-off", "overhead"]);
+  expect(ref.analisar[0]).toEqual({ texto: PAGINA });
+
+  const caixas = page.locator(".vc-pg-check");
+  await expect(caixas).toHaveCount(3);
+  for (let i = 0; i < 3; i++) await expect(caixas.nth(i)).toBeChecked();
+  await expect(page.locator(".vc-pg-trecho b").first()).toHaveText("hits a wall");
+
+  await page.getByLabel("Aprender bottleneck").uncheck();
+  await page.getByRole("button", { name: "Criar deck com 2" }).click();
+  await expect(page).toHaveURL(/\/deck\/91$/);
+  expect(ref.criado.itens.map((i) => i.palavra)).toEqual(["hit a wall", "stale"]);
+  expect(ref.criado.pagina_texto).toBe(PAGINA);
+  expect(ref.criado.folder_id).toBe(5);   // fica na pasta do livro
+  expect(ref.criado.itens[0].trecho.en).toContain("**hits a wall**");
+});
+
+test("página curta não chama a IA e página longa demais avisa", async ({ page }) => {
+  const ref = await abrir(page);
+  await abrirColar(page);
+  const botao = page.getByRole("button", { name: "Escolher palavras com IA" });
+  await page.getByLabel("Página do livro").fill("Only a few words here.");
+  await expect(botao).toBeDisabled();
+  await page.getByLabel("Página do livro").fill("word ".repeat(1700));
+  await expect(page.getByText("Texto longo demais: cole uma página por vez.")).toBeVisible();
+  await expect(botao).toBeDisabled();
+  expect(ref.analisar).toHaveLength(0);
+});
+
+test("IA fora do ar não apaga a página colada", async ({ page }) => {
+  await abrir(page, { analise: "erro" });
+  await abrirColar(page);
+  await page.getByLabel("Página do livro").fill(PAGINA);
+  await page.getByRole("button", { name: "Escolher palavras com IA" }).click();
+  await expect(page.getByText(/O texto continua aqui/)).toBeVisible();
+  await expect(page.getByLabel("Página do livro")).toHaveValue(PAGINA);
+});
+
+test("deck de página: a revisão mostra a origem e o fim convida a ler", async ({ page }) => {
+  await abrir(page);
+  await abrirDeck(page);
+  // No deck de página, o botão secundário é ler (não "+ Palavras").
+  await expect(page.getByRole("button", { name: "📖 Ler a página" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "+ Palavras" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Revisar palavras" }).click();
+  await expect(page.locator(".vc-origem")).toHaveText("📖 Caching na prática · Cap. 3 · pág. 42");
+  await page.keyboard.press("Space");
+  await page.keyboard.press("4");
+  await expect(page.getByText("Palavras de hoje feitas!")).toBeVisible();
+  await expect(page.getByText(/Você já conhece 96% desta página/)).toBeVisible();
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await expect(page).toHaveURL(/\/deck\/77\/ler$/);
+});
+
+test("ler a página: sublinha o que já sabe e o que falta, e tocar mostra a tradução", async ({ page }) => {
+  await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await expect(page.locator(".vc-pg-ler-pct")).toContainText("96%");
+  await expect(page.getByText("2 de 3 palavras aprendidas")).toBeVisible();
+  await expect(page.locator(".vc-pg-texto-ler p")).toHaveCount(2);   // parágrafos preservados
+
+  await expect(page.locator(".vc-pg-palavra.sabida")).toHaveText(["hits a wall", "bottleneck"]);
+  await expect(page.locator(".vc-pg-palavra.falta")).toHaveText(["stale"]);
+  // Palavra que não foi estudada não vira botão.
+  await expect(page.locator(".vc-pg-palavra", { hasText: "pitfall" })).toHaveCount(0);
+
+  await page.locator(".vc-pg-palavra", { hasText: "stale" }).click();
+  const dica = page.getByRole("dialog", { name: "stale" });
+  await expect(dica).toContainText("desatualizado");
+  await expect(dica).toContainText("STÉIL");
+  await page.keyboard.press("Escape");
+  await expect(dica).toHaveCount(0);
+});
+
+test("no celular, colar e ler a página cabem na tela", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 760 });
+  await abrir(page);
+  await abrirColar(page);
+  await page.getByLabel("Nome do deck").fill("Cap. 3 · pág. 42");
+  await page.getByLabel("Página do livro").fill(PAGINA);
+  await page.getByRole("button", { name: "Escolher palavras com IA" }).click();
+  await expect(page.locator(".vc-pg-check")).toHaveCount(3);
+  const largura = () => page.evaluate(() => document.documentElement.scrollWidth);
+  expect(await largura()).toBeLessThanOrEqual(375);
+
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-palavra", { hasText: "stale" }).click();
+  const caixa = await page.getByRole("dialog", { name: "stale" }).boundingBox();
+  expect(caixa.x).toBeGreaterThanOrEqual(0);
+  expect(caixa.x + caixa.width).toBeLessThanOrEqual(375);
+  expect(await largura()).toBeLessThanOrEqual(375);
+});

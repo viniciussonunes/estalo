@@ -95,7 +95,7 @@ function ComoSeFala({ fala }) {
 
 // ─── Revisão ───────────────────────────────────────────────────────────────
 
-export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras }) {
+export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerPagina }) {
   const [dados, setDados] = useState(null);
   const [virado, setVirado] = useState(false);
   const [carregando, setCarregando] = useState(true);
@@ -223,10 +223,14 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras }) {
               <p className="estudo-concluido-sub">
                 {aguardando
                   ? `As palavras que você está aprendendo voltam em ${tempoLegivel(dados.volta_em_s)}.`
-                  : "Amanhã tem mais. Quer aprender outras? Adicione palavras ao deck."}
+                  : dados?.pagina
+                    ? <>Você já conhece <b>{dados.pagina.conhece_pct}%</b> desta página. Que tal ler agora e ver a diferença?</>
+                    : "Amanhã tem mais. Quer aprender outras? Adicione palavras ao deck."}
               </p>
               {aguardando ? (
                 <button className="botao-principal estudo-concluido-botao" onClick={carregar}>Ver de novo</button>
+              ) : dados?.pagina ? (
+                <button className="botao-principal estudo-concluido-botao" onClick={aoLerPagina}>📖 Ler a página</button>
               ) : (
                 <button className="botao-principal estudo-concluido-botao" onClick={aoAdicionarPalavras}>
                   + Adicionar palavras
@@ -256,6 +260,9 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras }) {
             </div>
             <ComoSeFala fala={card.fala} />
             {card.classe && <p className="vc-classe">{card.classe}</p>}
+            {card.do_livro && (
+              <p className="vc-origem">📖 {dados.pagina?.livro ? `${dados.pagina.livro} · ` : ""}{deck.title}</p>
+            )}
             <p className="vc-frase" lang="en">“{comNegrito(card.frase.en)}”</p>
             {temVoz && (
               <button type="button" className="botao-texto vc-ouvir-frase" onClick={() => falar(semNegrito(card.frase.en))}>
@@ -356,6 +363,9 @@ function ItemGerado({ item, aoMudar, aoRemover }) {
 }
 
 export function CriarVocabulario({ pastaId = null, deck = null, aoVoltar, aoConcluir }) {
+  // "digitar" = a pessoa escreve as palavras; "pagina" = cola uma página de
+  // livro e a IA escolhe. Página só em deck novo: o deck É aquela página.
+  const [modo, setModo] = useState("digitar");
   const [titulo, setTitulo] = useState("");
   const [texto, setTexto] = useState("");
   const [itens, setItens] = useState([]);
@@ -415,6 +425,22 @@ export function CriarVocabulario({ pastaId = null, deck = null, aoVoltar, aoConc
       </header>
       <main className="conteudo vc-criar">
         <h1 className="vc-criar-titulo">{deck ? "Adicionar palavras" : "Que palavras você quer aprender?"}</h1>
+        {!deck && (
+          <div className="vc-abas" role="tablist" aria-label="Como escolher as palavras">
+            <button type="button" role="tab" aria-selected={modo === "digitar"}
+              className={`vc-aba${modo === "digitar" ? " ativa" : ""}`} onClick={() => setModo("digitar")}>
+              Digitar palavras
+            </button>
+            <button type="button" role="tab" aria-selected={modo === "pagina"}
+              className={`vc-aba${modo === "pagina" ? " ativa" : ""}`} onClick={() => setModo("pagina")}>
+              Colar uma página
+            </button>
+          </div>
+        )}
+        {modo === "pagina" ? (
+          <PaginaDoLivro titulo={titulo} setTitulo={setTitulo} pastaId={pastaId}
+            novasPorDia={novasPorDia} setNovasPorDia={setNovasPorDia} aoConcluir={aoConcluir} online={online} />
+        ) : (<>
         <p className="vc-criar-sub">
           Uma por linha. A IA completa a tradução, como se fala e 3 frases de exemplo no nível intermediário.
         </p>
@@ -471,7 +497,290 @@ export function CriarVocabulario({ pastaId = null, deck = null, aoVoltar, aoConc
             </div>
           </>
         )}
+        </>)}
       </main>
+    </div>
+  );
+}
+
+// ─── Colar uma página de livro ─────────────────────────────────────────────
+
+const PAGINA_MAX = 8000;
+
+function contarPalavras(texto) {
+  return (texto.match(/[A-Za-z]+(?:['’][A-Za-z]+)*/g) || []).length;
+}
+
+function Cobertura({ conhecePct, total }) {
+  return (
+    <section className="vc-pg-meta" aria-label="Quanto da página você conhece">
+      <p className="vc-pg-meta-titulo">
+        Para ler esta página com fluidez: <b>{total} {total === 1 ? "palavra" : "palavras"}</b>
+      </p>
+      <div className="vc-pg-barra" aria-hidden="true">
+        <span className="vc-pg-barra-sabe" style={{ width: `${conhecePct}%` }} />
+        <span className="vc-pg-barra-deck" style={{ width: `${100 - conhecePct}%` }} />
+      </div>
+      <p className="vc-pg-legenda">
+        <span><i className="vc-pg-bola sabe" /> Você já conhece ~{conhecePct}%</span>
+        <span><i className="vc-pg-bola deck" /> Este deck completa o resto</span>
+      </p>
+    </section>
+  );
+}
+
+function PaginaDoLivro({ titulo, setTitulo, pastaId, novasPorDia, setNovasPorDia, aoConcluir, online }) {
+  const [texto, setTexto] = useState("");
+  const [analise, setAnalise] = useState(null);
+  const [desmarcadas, setDesmarcadas] = useState(() => new Set());
+  const [analisando, setAnalisando] = useState(false);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState("");
+
+  const palavrasNaPagina = contarPalavras(texto);
+  const longa = texto.trim().length > PAGINA_MAX;
+  const marcadas = analise ? analise.itens.filter((i) => !desmarcadas.has(i.palavra)) : [];
+
+  async function analisar() {
+    setErro("");
+    setAnalisando(true);
+    try {
+      setAnalise(await api.analisarPagina(texto.trim()));
+      setDesmarcadas(new Set());
+    } catch (err) {
+      setErro(`${err.message} O texto continua aqui.`);
+    } finally {
+      setAnalisando(false);
+    }
+  }
+
+  function alternar(palavra) {
+    setDesmarcadas((atual) => {
+      const nova = new Set(atual);
+      if (nova.has(palavra)) nova.delete(palavra); else nova.add(palavra);
+      return nova;
+    });
+  }
+
+  async function salvar() {
+    setErro("");
+    setSalvando(true);
+    try {
+      aoConcluir(await api.criarDeckVocabulario(titulo.trim(), marcadas, pastaId, novasPorDia, texto.trim()));
+    } catch (err) {
+      setErro(err.message);
+      setSalvando(false);
+    }
+  }
+
+  const campoNome = (
+    <label className="campo">
+      <span>Nome do deck</span>
+      <input value={titulo} onChange={(e) => setTitulo(e.target.value)} placeholder="Ex: Cap. 3 · pág. 42" />
+    </label>
+  );
+
+  if (!analise) {
+    return (
+      <>
+        <p className="vc-criar-sub">
+          Cole uma página do livro em inglês. A IA escolhe as palavras que faltam para você ler essa
+          página com fluidez e guarda a frase do livro onde cada uma apareceu.
+        </p>
+        {campoNome}
+        <label className="campo">
+          <span>Página do livro</span>
+          <textarea className="vc-entrada vc-pg-texto" rows={12} value={texto} lang="en"
+            onChange={(e) => setTexto(e.target.value)} placeholder="Cole aqui o texto da página…" />
+        </label>
+        <div className="vc-completar-linha">
+          <button type="button" className="botao-principal vc-completar" onClick={analisar}
+            disabled={palavrasNaPagina < 15 || longa || analisando || !online}>
+            {analisando ? "Lendo a página…" : "Escolher palavras com IA"}
+          </button>
+          {longa ? <span className="vc-gerado-dica">Texto longo demais: cole uma página por vez.</span>
+            : palavrasNaPagina > 0 && <span className="vc-gerado-dica">{palavrasNaPagina} palavras na página</span>}
+          {!online && <span className="vc-gerado-dica">Precisa de internet.</span>}
+        </div>
+        {erro && <p className="erro">{erro}</p>}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {campoNome}
+      <div className="vc-pg-colada">
+        <span>Página colada · {analise.total_palavras} palavras</span>
+        <button type="button" className="botao-texto" onClick={() => setAnalise(null)}>Trocar página</button>
+      </div>
+      {analise.itens.length === 0 ? (
+        <p className="vc-pg-vazio">
+          Nenhuma palavra nova nesta página: você já estuda tudo o que ela tem de difícil. 🎉
+        </p>
+      ) : (
+        <>
+          <Cobertura conhecePct={analise.conhece_pct} total={analise.itens.length} />
+          {analise.ja_estuda.length > 0 && (
+            <p className="vc-pg-pulou">
+              Ficaram de fora {analise.ja_estuda.length} que você já estuda:
+              {analise.ja_estuda.map((p) => <code key={p} lang="en">{p}</code>)}
+            </p>
+          )}
+          <div className="vc-gerado-cabecalho">
+            <span className="explorer-secao-titulo">Escolhidas pela IA</span>
+            <span className="vc-gerado-dica">Já sabe alguma? É só desmarcar.</span>
+          </div>
+          <ul className="vc-lista">
+            {analise.itens.map((it) => {
+              const marcada = !desmarcadas.has(it.palavra);
+              return (
+                <li key={it.palavra} className={`vc-item vc-pg-item${marcada ? "" : " desmarcada"}`}>
+                  <input type="checkbox" className="vc-pg-check" checked={marcada}
+                    onChange={() => alternar(it.palavra)} aria-label={`Aprender ${it.palavra}`} />
+                  <div className="vc-item-texto">
+                    <div className="vc-item-topo">
+                      <b lang="en">{it.palavra}</b>
+                      {it.fala && <span className="vc-item-fala">{it.fala}</span>}
+                      {it.classe && <span className="vc-item-classe">{it.classe}</span>}
+                      {it.alerta && <span className="vc-item-alerta" title={it.alerta}>atenção</span>}
+                    </div>
+                    <span className="vc-item-traducao">{it.traducao}</span>
+                    {it.trecho && (
+                      <span className="vc-pg-trecho" lang="en">
+                        <span className="vc-pg-selo">📖 no livro</span> {comNegrito(it.trecho.en)}
+                      </span>
+                    )}
+                  </div>
+                  <BotaoOuvir texto={it.palavra} pequeno />
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      {erro && <p className="erro">{erro}</p>}
+      <div className="vc-criar-rodape">
+        <label className="vc-novas">
+          Palavras novas por dia
+          <select value={novasPorDia} onChange={(e) => setNovasPorDia(Number(e.target.value))}>
+            {NOVAS_POR_DIA_OPCOES.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <button className="botao-principal vc-criar-botao" onClick={salvar}
+          disabled={!marcadas.length || !titulo.trim() || salvando || !online}>
+          {salvando ? "Salvando…" : `Criar deck com ${marcadas.length}`}
+        </button>
+      </div>
+    </>
+  );
+}
+
+// ─── Ler a página ──────────────────────────────────────────────────────────
+
+const escaparRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Quebra o parágrafo em texto e palavras estudadas (a forma mais longa
+// ganha: "roll out" antes de "roll").
+function marcarPalavras(paragrafo, formas, tocada, aoTocar) {
+  if (!formas.length) return paragrafo;
+  const re = new RegExp(`(?<![A-Za-z])(${formas.map(([f]) => f.split(/\s+/).map(escaparRegex).join("\\s+")).join("|")})(?![A-Za-z])`, "gi");
+  const achar = (trecho) => {
+    const t = trecho.toLowerCase().replace(/\s+/g, " ");
+    return formas.find(([f]) => f.toLowerCase() === t)?.[1];
+  };
+  return paragrafo.split(re).map((parte, i) => {
+    if (i % 2 === 0) return parte;
+    const p = achar(parte);
+    if (!p) return parte;
+    const classe = p.estado === "aprendida" ? "sabida" : "falta";
+    return (
+      <button key={i} type="button" className={`vc-pg-palavra ${classe}${tocada === p.palavra ? " tocada" : ""}`}
+        onClick={() => aoTocar(tocada === p.palavra ? null : p.palavra)}>
+        {parte}
+      </button>
+    );
+  });
+}
+
+export function LerPagina({ deck, aoVoltar }) {
+  const [dados, setDados] = useState(null);
+  const [erro, setErro] = useState("");
+  const [tocada, setTocada] = useState(null);
+
+  const carregar = useCallback(async () => {
+    setErro("");
+    try {
+      setDados(await api.leituraPagina(deck.id));
+    } catch (err) {
+      setErro(err.message);
+    }
+  }, [deck.id]);
+  useEffect(() => { carregar(); }, [carregar]);
+
+  useEffect(() => {
+    const fechar = (e) => { if (e.key === "Escape") setTocada(null); };
+    window.addEventListener("keydown", fechar);
+    return () => window.removeEventListener("keydown", fechar);
+  }, []);
+
+  const formas = (dados?.palavras || [])
+    .flatMap((p) => p.formas.map((f) => [f, p]))
+    .sort((a, b) => b[0].length - a[0].length);
+  const palavra = dados?.palavras.find((p) => p.palavra === tocada);
+
+  return (
+    <div className="pagina">
+      <header className="topo">
+        <div className="topo-esquerda">
+          <button className="botao-texto" onClick={aoVoltar}>← Voltar</button>
+          <span className="estudo-deck-nome">{dados?.titulo || deck.title}</span>
+        </div>
+        <ToggleTema />
+      </header>
+      <main className="conteudo vc-pg-ler">
+        {erro ? (
+          <div className="estudo-concluido">
+            <p className="erro">{erro}</p>
+            <button className="botao-principal estudo-concluido-botao" onClick={carregar}>Tentar de novo</button>
+          </div>
+        ) : !dados ? (
+          <p className="vazio-dica">Carregando…</p>
+        ) : (
+          <>
+            <div className="vc-pg-ler-cabeca">
+              <p className="vc-pg-ler-pct"><b>{dados.conhece_pct}%</b> desta página você já conhece</p>
+              <p className="vc-pg-ler-sub">
+                <span>{dados.aprendidas} de {dados.palavras.length} palavras aprendidas</span>
+                <span className="vc-pg-leg sabida">aprendida</span>
+                <span className="vc-pg-leg falta">ainda aprendendo</span>
+              </p>
+            </div>
+            <article className="vc-pg-texto-ler" lang="en">
+              {dados.texto.trim().split(/\n\s*\n/).map((par, i) => (
+                <p key={i}>{marcarPalavras(par, formas, tocada, setTocada)}</p>
+              ))}
+            </article>
+            <p className="vc-pg-ler-dica">Toque numa palavra sublinhada se esquecer o que ela quer dizer.</p>
+          </>
+        )}
+      </main>
+      {palavra && (
+        <div className="vc-pg-dica-palavra" role="dialog" aria-label={palavra.palavra}>
+          <BotaoOuvir texto={palavra.palavra} />
+          <div className="vc-pg-dp-texto">
+            <p className="vc-pg-dp-topo">
+              <b lang="en">{palavra.palavra}</b>
+              {palavra.fala && <span className="vc-item-fala">{palavra.fala}</span>}
+            </p>
+            <p className="vc-pg-dp-trad">{palavra.traducao}</p>
+          </div>
+          <span className={`vc-chip ${palavra.estado === "aprendida" ? "vc-chip-revisar" : "vc-chip-aprendendo"} vc-pg-dp-estado`}>
+            {palavra.estado === "aprendida" ? "aprendida" : "ainda aprendendo"}
+          </span>
+          <button type="button" className="botao-texto vc-pg-dp-fechar" onClick={() => setTocada(null)} aria-label="Fechar">✕</button>
+        </div>
+      )}
     </div>
   );
 }

@@ -3960,3 +3960,62 @@ kbd {
 .vc-entrada:focus, .vc-novas select:focus {
   outline: none; border-color: var(--violeta); box-shadow: 0 0 0 3px rgba(91, 75, 232, 0.15);
 }
+
+/* ---------- Vocabulário: colar uma página de livro e ler a página ---------- */
+.vc-abas { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; border: 1px solid var(--borda); background: var(--papel); margin: 0 0 1rem; }
+.vc-aba { border: 0; background: transparent; font: inherit; font-size: .9rem; font-weight: 500; padding: .45rem .9rem; border-radius: 8px; color: var(--tinta-suave); cursor: pointer; }
+.vc-aba.ativa { background: var(--superficie); color: var(--tinta); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.vc-pg-texto { width: 100%; font-size: .92rem; line-height: 1.55; resize: vertical; }
+.vc-pg-colada { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .6rem .9rem; border: 1px dashed var(--borda); border-radius: 10px; font-size: .9rem; color: var(--tinta-suave); margin-bottom: 1.25rem; }
+.vc-pg-vazio { padding: 1rem; border-radius: 10px; background: var(--superficie); border: 1px solid var(--borda); }
+.vc-pg-meta { border: 1px solid var(--borda); border-radius: 12px; padding: 1rem 1.1rem; margin-bottom: 1rem; background: var(--superficie); }
+.vc-pg-meta-titulo { margin: 0 0 .65rem; font-size: 1rem; }
+.vc-pg-barra { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--borda); }
+.vc-pg-barra-sabe { background: #22a55b; }
+.vc-pg-barra-deck { background: var(--violeta); }
+.vc-pg-legenda { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; margin: .55rem 0 0; font-size: .84rem; color: var(--tinta-suave); }
+.vc-pg-bola { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: .3rem; }
+.vc-pg-bola.sabe { background: #22a55b; }
+.vc-pg-bola.deck { background: var(--violeta); }
+.vc-pg-pulou { margin: 0 0 1.4rem; font-size: .84rem; color: var(--tinta-suave); line-height: 1.9; }
+.vc-pg-pulou code { margin-left: .35rem; font-size: .8rem; padding: .1rem .4rem; border-radius: 6px; background: var(--violeta-suave); color: var(--violeta); }
+.vc-pg-item { align-items: flex-start; }
+.vc-pg-check { width: 20px; height: 20px; margin-top: .2rem; accent-color: var(--violeta); flex-shrink: 0; cursor: pointer; }
+.vc-pg-item.desmarcada { opacity: .5; }
+.vc-pg-trecho { display: block; margin-top: .35rem; font-size: .88rem; line-height: 1.45; color: var(--tinta-suave); padding-left: .6rem; border-left: 2px solid var(--violeta-suave); }
+.vc-pg-trecho b { color: var(--violeta); font-weight: 600; }
+.vc-pg-selo { font-size: .72rem; font-weight: 600; white-space: nowrap; margin-right: .2rem; }
+.vc-origem { margin: .9rem 0 -.4rem; font-size: .78rem; font-weight: 500; color: var(--tinta-suave); }
+
+.vc-pg-ler { max-width: 720px; margin: 0 auto; padding-bottom: 8rem; }
+.vc-pg-ler-cabeca { margin: .5rem 0 1.5rem; }
+.vc-pg-ler-pct { font-size: 1.15rem; margin: 0 0 .3rem; }
+.vc-pg-ler-pct b { font-family: var(--fonte-titulo, Georgia, serif); font-size: 2.1rem; color: #17803d; margin-right: .2rem; }
+.tema-escuro .vc-pg-ler-pct b { color: #4ade80; }
+.vc-pg-ler-sub { margin: 0; font-size: .85rem; color: var(--tinta-suave); display: flex; flex-wrap: wrap; gap: .25rem .9rem; align-items: center; }
+.vc-pg-leg::before { content: ""; display: inline-block; width: 18px; margin-right: .3rem; vertical-align: middle; border-bottom: 2px solid; }
+.vc-pg-leg.sabida::before { border-color: var(--violeta); }
+.vc-pg-leg.falta::before { border-bottom-style: dashed; border-color: #d97706; }
+.vc-pg-texto-ler { font-family: var(--fonte-titulo, Georgia, serif); font-size: 1.18rem; line-height: 1.75; color: var(--tinta); overflow-wrap: anywhere; }
+.vc-pg-texto-ler p { margin: 0 0 1.1rem; }
+.vc-pg-palavra { font: inherit; color: inherit; background: none; border: 0; padding: 0 1px; cursor: pointer; border-radius: 3px; }
+.vc-pg-palavra.sabida { border-bottom: 2px solid var(--violeta); }
+.vc-pg-palavra.falta { border-bottom: 2px dashed #d97706; }
+.vc-pg-palavra.tocada { background: rgba(217, 119, 6, .16); }
+.vc-pg-palavra:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; }
+.vc-pg-ler-dica { font-size: .84rem; color: var(--tinta-suave); text-align: center; }
+.vc-pg-dica-palavra { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%); width: min(560px, calc(100% - 2rem)); z-index: 20;
+  display: flex; align-items: center; gap: .8rem; padding: .85rem 1rem; border-radius: 14px; background: var(--superficie);
+  border: 1px solid var(--borda); box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
+.vc-pg-dp-texto { flex: 1; min-width: 0; }
+.vc-pg-dp-topo { margin: 0; font-size: 1.05rem; display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
+.vc-pg-dp-trad { margin: .1rem 0 0; color: var(--tinta-suave); }
+.vc-pg-dp-estado { flex-shrink: 0; }
+.vc-pg-dp-fechar { padding: .3rem .5rem; }
+@media (max-width: 640px) {
+  .vc-abas { display: flex; }
+  .vc-aba { flex: 1; }
+  .vc-pg-colada { flex-direction: column; align-items: flex-start; gap: .25rem; }
+  .vc-pg-texto-ler { font-size: 1.08rem; }
+  .vc-pg-dp-estado { display: none; }
+}

@@ -13,7 +13,7 @@ import Revelar from "./pages/Revelar.jsx";
 import Admin from "./pages/Admin.jsx";
 import Ouvir from "./pages/Ouvir.jsx";
 import Conta from "./pages/Conta.jsx";
-import { CriarVocabulario, RevisaoVocabulario } from "./pages/Vocabulario.jsx";
+import { CriarVocabulario, LerPagina, RevisaoVocabulario } from "./pages/Vocabulario.jsx";
 
 const ehVocabulario = (deck) => deck?.formato === "vocabulario";
 
@@ -136,6 +136,7 @@ function CardsPage() {
       aoOuvir={() => navigate(`/deck/${deck.id}/ouvir`, { state: { deck } })}
       aoVocabulario={() => navigate(`/deck/${deck.id}/vocabulario`, { state: { deck } })}
       aoAdicionarPalavras={() => navigate("/vocabulario/novo", { state: { deck } })}
+      aoLerPagina={() => navigate(`/deck/${deck.id}/ler`, { state: { deck } })}
     />
   );
 }
@@ -150,8 +151,17 @@ function RevisaoVocabularioPage() {
       deck={deck}
       aoVoltar={() => navigate(`/deck/${deck.id}`, { state: { deck } })}
       aoAdicionarPalavras={() => navigate("/vocabulario/novo", { state: { deck } })}
+      aoLerPagina={() => navigate(`/deck/${deck.id}/ler`, { state: { deck } })}
     />
   );
+}
+
+function LerPaginaPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const deck = location.state?.deck;
+  if (!deck) return <Navigate to="/" replace />;
+  return <LerPagina deck={deck} aoVoltar={() => navigate(`/deck/${deck.id}`, { state: { deck } })} />;
 }
 
 // Sem deck no state = deck novo (pastaId vem de "+ Novo Deck"). Com deck =
@@ -325,6 +335,9 @@ export default function App() {
 
       <Route path="/deck/:id/vocabulario" element={
         <RequireAuth usuario={usuario}><RevisaoVocabularioPage /></RequireAuth>
+      } />
+      <Route path="/deck/:id/ler" element={
+        <RequireAuth usuario={usuario}><LerPaginaPage /></RequireAuth>
       } />
       <Route path="/vocabulario/novo" element={
         <RequireAuth usuario={usuario}><CriarVocabularioPage /></RequireAuth>

@@ -345,8 +345,12 @@ export const api = {
   // servidor reconhece o deck de vocabulário e usa o FSRS.
   gerarVocabulario: (palavras) =>
     request("/vocabulario/gerar", { method: "POST", body: { palavras } }),
-  criarDeckVocabulario: (titulo, itens, folder_id = null, novas_por_dia = 10) =>
-    request("/vocabulario/decks", { method: "POST", body: { titulo, itens, folder_id, novas_por_dia } }),
+  criarDeckVocabulario: (titulo, itens, folder_id = null, novas_por_dia = 10, pagina_texto = null) =>
+    request("/vocabulario/decks", { method: "POST", body: { titulo, itens, folder_id, novas_por_dia, pagina_texto } }),
+  // Página de livro: a IA escolhe as palavras que faltam pra ler a página.
+  analisarPagina: (texto) =>
+    request("/vocabulario/pagina", { method: "POST", body: { texto } }),
+  leituraPagina: (deckId) => request(`/vocabulario/decks/${deckId}/leitura`),
   adicionarPalavras: (deckId, itens) =>
     request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),
   proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),
