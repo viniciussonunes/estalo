@@ -44,7 +44,7 @@ function tokenFalso() {
   return `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: "1", exp: 9999999999 })}.assinatura-de-teste`;
 }
 
-async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false } = {}) {
+async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false, leituraMs = 0 } = {}) {
   const ref = { analisar: [], criado: null, respostas: [], explicar: [], adicionadas: [] };
   const cartas = fila ?? [{
     card_id: 1, palavra: "stale", traducao: "desatualizado", fala: "STÉIL", classe: "adjetivo",
@@ -90,6 +90,7 @@ async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoA
       return json({ adicionadas: 1, repetidas: 0 });
     }
     if (p === `/vocabulario/decks/${DECK.id}/leitura`) {
+      if (leituraMs) await new Promise((r) => setTimeout(r, leituraMs));
       const palavras = [
         { palavra: "hit a wall", traducao: "chegar a um limite", fala: "HIT a UÓL", formas: ["hits a wall"], estado: "aprendida" },
         { palavra: "bottleneck", traducao: "gargalo", fala: "BÓ·tol·nek", formas: ["bottleneck"], estado: "aprendida" },
@@ -457,9 +458,45 @@ test("ler em voz alta: tocar numa palavra pausa e oferece ouvir desta frase", as
   const p = await player.boundingBox();
   expect(d.y + d.height).toBeLessThanOrEqual(p.y);
 
+  // A palavra tocada é falada na hora (a leitura pausou antes).
+  expect((await falas(page)).at(-1).texto).toBe("stale");
+
   await dica.getByRole("button", { name: "▶ Ouvir desta frase" }).click();
   await expect(dica).toHaveCount(0);
   await expect(player).toContainText("Frase 3 de 4");
   expect((await falas(page)).at(-1).texto).toBe("The first pitfall is stale data.");
 });
 
+
+test("tocar numa palavra fala ela em voz alta, na revisão e na página", async ({ page }) => {
+  await vozFalsa(page);
+  await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "Revisar palavras" }).click();
+  await page.locator(".vc-frase .vc-pg-livre", { hasText: /^pitfall$/ }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
+  expect((await falas(page)).map((f) => f.texto)).toEqual(["pitfall"]);
+  // Tocar de novo fecha o balão, sem falar outra vez.
+  await page.locator(".vc-frase .vc-pg-livre", { hasText: /^pitfall$/ }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toHaveCount(0);
+  expect((await falas(page)).length).toBe(1);
+
+  await page.getByRole("button", { name: /Voltar/ }).first().click();
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  // Palavra do deck fala a forma do texto ("hits a wall"), solta fala ela mesma.
+  await page.locator(".vc-pg-palavra", { hasText: "hits a wall" }).click();
+  expect((await falas(page)).at(-1).texto).toBe("hits a wall");
+  await page.locator(".vc-pg-livre", { hasText: /^suggests$/ }).click();
+  expect((await falas(page)).at(-1).texto).toBe("suggests");
+});
+
+test("rede lenta não impede tocar numa palavra: só a queda de verdade", async ({ page }) => {
+  // A página demora 3,2s: passa do limite e o app entra em "conexão lenta".
+  const ref = await abrir(page, { leituraMs: 3200 });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await expect(page.getByText("Conexão lenta")).toBeVisible({ timeout: 8000 });
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
+  expect(ref.explicar).toEqual([{ palavra: "pitfall" }]);
+});

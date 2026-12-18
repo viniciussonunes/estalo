@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, token } from "../api.js";
 import { enfileirar, sincronizar } from "../outbox.js";
-import useOnline from "../hooks/useOnline.js";
+import useOnline, { useConexao } from "../hooks/useOnline.js";
 import ToggleTema from "../components/ToggleTema.jsx";
 
 // Vocabulário de inglês: a IA completa a palavra, o servidor decide a
@@ -47,6 +47,7 @@ function semNegrito(texto) {
 // Onde não existe (alguns navegadores embutidos), o botão nem aparece.
 const temVoz = typeof window !== "undefined" && "speechSynthesis" in window;
 
+// Mesma voz que a pessoa escolheu no "Ouvir a página", quando escolheu.
 function falar(texto) {
   if (!temVoz || !texto) return;
   try {
@@ -54,6 +55,9 @@ function falar(texto) {
     const fala = new SpeechSynthesisUtterance(texto);
     fala.lang = "en-US";
     fala.rate = 0.9;
+    const nome = _prefsLeitura().voz;
+    const voz = nome && window.speechSynthesis.getVoices().find((v) => v.name === nome);
+    if (voz) { fala.voice = voz; fala.lang = voz.lang; }
     window.speechSynthesis.speak(fala);
   } catch { /* sem voz: segue em silêncio */ }
 }
@@ -167,6 +171,9 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   const [explicacao, setExplicacao] = useState("");
   const [explicando, setExplicando] = useState(false);
   const online = useOnline();
+  // Toque em palavra tenta mesmo com rede "lenta": ela marca uma leitura
+  // que passou de 3s, e a IA costuma responder. Só "fora" recusa na hora.
+  const conexao = useConexao();
   // Palavra tocada na frase: { texto, item?, erro?, adicionando?, adicionada? }.
   const [tocada, setTocada] = useState(null);
   const [alvo, setAlvo] = useState(null);
@@ -218,9 +225,10 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   async function tocarNaFrase(texto, el) {
     if (tocada?.texto.toLowerCase() === texto.toLowerCase()) { setTocada(null); return; }
     setAlvo(el);
+    falar(texto);
     const pronto = explicadaGuardada(deck.id, texto);
     if (pronto) { setTocada({ texto, item: pronto }); return; }
-    if (!online) { setTocada({ texto, erro: "Sem internet: a tradução precisa da IA." }); return; }
+    if (conexao === "fora") { setTocada({ texto, erro: "Sem internet: a tradução precisa da IA." }); return; }
     setTocada({ texto });
     try {
       const item = await api.explicarPalavra(deck.id, texto, semNegrito(card.frase.en));
@@ -866,7 +874,7 @@ function marcarPalavras(paragrafo, formas, tocada, aoTocarDeck, aoTocarLivre) {
     const ativa = !tocada?.livre && tocada?.palavra === p.palavra;
     return (
       <button key={i} type="button" className={`vc-pg-palavra ${classe}${ativa ? " tocada" : ""}`}
-        onClick={() => aoTocarDeck(ativa ? null : p.palavra)}>
+        onClick={() => { if (!ativa) falar(parte); aoTocarDeck(ativa ? null : p.palavra); }}>
         {parte}
       </button>
     );
@@ -1078,7 +1086,7 @@ function PlayerLeitura({ leitura, total }) {
 }
 
 export function LerPagina({ deck, aoVoltar }) {
-  const online = useOnline();
+  const conexao = useConexao();
   const [dados, setDados] = useState(null);
   const [erro, setErro] = useState("");
   // Palavra do deck: { palavra }. Palavra solta: { livre: true, texto,
@@ -1147,9 +1155,10 @@ export function LerPagina({ deck, aoVoltar }) {
   async function tocarLivre(texto) {
     const chave = texto.toLowerCase();
     if (tocada?.livre && tocada.texto.toLowerCase() === chave) { setTocada(null); return; }
+    falar(texto);
     const pronto = explicadaGuardada(deck.id, texto);
     if (pronto) { setTocada({ livre: true, texto, item: pronto }); return; }
-    if (!online) { setTocada({ livre: true, texto, erro: "Sem internet: a tradução de palavras fora do deck precisa da IA." }); return; }
+    if (conexao === "fora") { setTocada({ livre: true, texto, erro: "Sem internet: a tradução de palavras fora do deck precisa da IA." }); return; }
     setTocada({ livre: true, texto });
     try {
       const item = await api.explicarPalavra(deck.id, texto);
