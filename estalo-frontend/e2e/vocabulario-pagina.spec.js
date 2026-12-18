@@ -318,3 +318,26 @@ test("colar texto de PDF junta as palavras partidas e dá pra desfazer", async (
   await expect(page.locator(".vc-pg-check")).toHaveCount(3);
   expect(ref.analisar[0].texto).toContain("the bottleneck.");
 });
+
+test("ler a página: palavra já explicada não chama a IA de novo, nem depois de sair da tela", async ({ page }) => {
+  const ref = await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
+  expect(ref.explicar).toHaveLength(1);
+
+  // Sai da tela e volta: a explicação ficou guardada no aparelho.
+  await page.getByRole("button", { name: /Voltar/ }).first().click();
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
+  expect(ref.explicar).toHaveLength(1);
+
+  // E funciona sem internet.
+  await page.keyboard.press("Escape");
+  await page.context().setOffline(true);
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
+  await page.context().setOffline(false);
+});

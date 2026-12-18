@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api.js";
+import { api, token } from "../api.js";
 import { enfileirar, sincronizar } from "../outbox.js";
 import useOnline from "../hooks/useOnline.js";
 import ToggleTema from "../components/ToggleTema.jsx";
@@ -768,6 +768,46 @@ function marcarPalavras(paragrafo, formas, tocada, aoTocarDeck, aoTocarLivre) {
   });
 }
 
+// Explicações de palavras tocadas ficam no aparelho: cada palavra de cada
+// página custa uma chamada à IA uma vez só, mesmo fechando a tela, e as já
+// tocadas funcionam sem internet. Teto global porque um livro inteiro de
+// páginas tocadas encheria o localStorage (~5MB pro domínio).
+const CHAVE_EXPLICADAS = "estalo_explicadas";
+const MAX_EXPLICADAS = 400;
+
+function _explicadas() {
+  try {
+    const lista = JSON.parse(localStorage.getItem(CHAVE_EXPLICADAS) || "[]");
+    return Array.isArray(lista) ? lista : [];
+  } catch {
+    return [];
+  }
+}
+const _chaveExplicada = (deckId, palavra) => `${token.usuarioId()}:${deckId}:${palavra.toLowerCase()}`;
+
+function explicadaGuardada(deckId, palavra) {
+  const k = _chaveExplicada(deckId, palavra);
+  return _explicadas().find((e) => e.k === k)?.item ?? null;
+}
+
+function guardarExplicada(deckId, palavra, item) {
+  const k = _chaveExplicada(deckId, palavra);
+  const lista = _explicadas().filter((e) => e.k !== k);
+  lista.push({ k, item });
+  try {
+    localStorage.setItem(CHAVE_EXPLICADAS, JSON.stringify(lista.slice(-MAX_EXPLICADAS)));
+  } catch {
+    // Sem espaço: a próxima vez só chama a IA de novo.
+  }
+}
+
+function esquecerExplicada(deckId, palavra) {
+  const k = _chaveExplicada(deckId, palavra);
+  try {
+    localStorage.setItem(CHAVE_EXPLICADAS, JSON.stringify(_explicadas().filter((e) => e.k !== k)));
+  } catch { /* ignora */ }
+}
+
 export function LerPagina({ deck, aoVoltar }) {
   const online = useOnline();
   const [dados, setDados] = useState(null);
@@ -775,7 +815,6 @@ export function LerPagina({ deck, aoVoltar }) {
   // Palavra do deck: { palavra }. Palavra solta: { livre: true, texto,
   // item?, erro?, adicionando?, adicionada? }.
   const [tocada, setTocada] = useState(null);
-  const explicadas = useRef(new Map());   // texto minúsculo -> item da IA
 
   const carregar = useCallback(async () => {
     setErro("");
@@ -796,13 +835,13 @@ export function LerPagina({ deck, aoVoltar }) {
   async function tocarLivre(texto) {
     const chave = texto.toLowerCase();
     if (tocada?.livre && tocada.texto.toLowerCase() === chave) { setTocada(null); return; }
-    const pronto = explicadas.current.get(chave);
+    const pronto = explicadaGuardada(deck.id, texto);
     if (pronto) { setTocada({ livre: true, texto, item: pronto }); return; }
     if (!online) { setTocada({ livre: true, texto, erro: "Sem internet: a tradução de palavras fora do deck precisa da IA." }); return; }
     setTocada({ livre: true, texto });
     try {
       const item = await api.explicarPalavra(deck.id, texto);
-      explicadas.current.set(chave, item);
+      guardarExplicada(deck.id, texto, item);
       setTocada((t) => (t?.livre && t.texto === texto ? { ...t, item } : t));
     } catch (err) {
       setTocada((t) => (t?.livre && t.texto === texto ? { ...t, erro: err.message } : t));
@@ -814,7 +853,7 @@ export function LerPagina({ deck, aoVoltar }) {
     setTocada({ ...atual, adicionando: true, erro: "" });
     try {
       await api.adicionarPalavras(deck.id, [atual.item]);
-      explicadas.current.delete(atual.texto.toLowerCase());
+      esquecerExplicada(deck.id, atual.texto);
       await carregar();
       setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, adicionada: true } : t));
     } catch (err) {
