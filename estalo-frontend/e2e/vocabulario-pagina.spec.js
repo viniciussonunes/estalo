@@ -386,3 +386,80 @@ test("revisão: IA fora do ar no toque avisa no balão e não trava o card", asy
   await page.getByRole("button", { name: "Mostrar resposta" }).click();
   await expect(page.getByRole("button", { name: /Bom/ })).toBeVisible();
 });
+
+// Voz falsa: guarda o que seria falado; window.__fim() termina a fala atual.
+async function vozFalsa(page) {
+  await page.addInitScript(() => {
+    window.__falas = [];
+    const s = window.speechSynthesis;
+    s.speak = (u) => { window.__falas.push({ texto: u.text, taxa: u.rate }); window.__atual = u; };
+    s.cancel = () => {};
+    s.getVoices = () => [];
+    window.__fim = () => window.__atual?.onend?.();
+  });
+}
+const falas = (page) => page.evaluate(() => window.__falas);
+
+test("ler a página em voz alta: frase a frase, com a frase lida destacada", async ({ page }) => {
+  await vozFalsa(page);
+  await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  const player = page.getByRole("region", { name: "Ouvir a página" });
+  await expect(player).toContainText("Ouvir a página");
+
+  await player.getByRole("button", { name: "Ouvir a página" }).click();
+  await expect(player).toContainText("Frase 1 de 4");
+  await expect(page.locator(".vc-pg-frase.agora")).toHaveText("Every team eventually hits a wall: the database becomes the bottleneck.");
+  await page.evaluate(() => window.__fim());
+  await expect(player).toContainText("Frase 2 de 4");
+  expect((await falas(page)).map((f) => f.texto)).toEqual([
+    "Every team eventually hits a wall: the database becomes the bottleneck.",
+    "Requests pile up, and someone suggests adding a cache.",
+  ]);
+
+  // Velocidade recomeça a frase atual mais devagar; pausar não avança.
+  await player.getByRole("button", { name: "0,75x" }).click();
+  expect((await falas(page)).at(-1)).toMatchObject({ texto: "Requests pile up, and someone suggests adding a cache." });
+  expect((await falas(page)).at(-1).taxa).toBeLessThan(0.75);
+  await player.getByRole("button", { name: "Pausar" }).click();
+  await page.evaluate(() => window.__fim());
+  await expect(player).toContainText("Frase 2 de 4");
+
+  // Próxima frase parado só move o marcador; play fala de lá. Fim da página.
+  await player.getByRole("button", { name: "Próxima frase" }).click();
+  await player.getByRole("button", { name: "Ouvir a página" }).click();
+  expect((await falas(page)).at(-1).texto).toBe("The first pitfall is stale data.");
+  await page.evaluate(() => window.__fim());
+  await page.evaluate(() => window.__fim());
+  await expect(player).toContainText("Página lida. Ouvir de novo?");
+  await expect(page.locator(".vc-pg-frase.agora")).toHaveCount(0);
+
+  // A velocidade escolhida fica guardada no aparelho.
+  await page.reload();
+  await expect(page.getByRole("button", { name: "0,75x" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("ler em voz alta: tocar numa palavra pausa e oferece ouvir desta frase", async ({ page }) => {
+  await vozFalsa(page);
+  await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  const player = page.getByRole("region", { name: "Ouvir a página" });
+  await player.getByRole("button", { name: "Ouvir a página" }).click();
+
+  await page.locator(".vc-pg-palavra", { hasText: "stale" }).click();
+  const dica = page.getByRole("dialog", { name: "stale" });
+  await expect(dica).toContainText("desatualizado");
+  await expect(player.getByRole("button", { name: "Ouvir a página" })).toBeVisible();   // pausou
+  // O painel da palavra fica acima do player, sem cobrir os botões.
+  const d = await dica.boundingBox();
+  const p = await player.boundingBox();
+  expect(d.y + d.height).toBeLessThanOrEqual(p.y);
+
+  await dica.getByRole("button", { name: "▶ Ouvir desta frase" }).click();
+  await expect(dica).toHaveCount(0);
+  await expect(player).toContainText("Frase 3 de 4");
+  expect((await falas(page)).at(-1).texto).toBe("The first pitfall is stale data.");
+});
+

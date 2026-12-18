@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, token } from "../api.js";
 import { enfileirar, sincronizar } from "../outbox.js";
 import useOnline from "../hooks/useOnline.js";
@@ -913,6 +913,170 @@ function esquecerExplicada(deckId, palavra) {
   } catch { /* ignora */ }
 }
 
+// ─── Ouvir a página ────────────────────────────────────────────────────────
+// Voz do aparelho (grátis e sem internet), uma frase por vez: o Chrome
+// corta falas longas, e frase a frase dá pra pular, voltar e recomeçar de
+// onde a pessoa tocou. Escolhida sobre a voz da OpenAI em 2026-12-18.
+
+const CHAVE_VOZ_LEITURA = "estalo_leitura_voz";
+
+export function dividirFrases(paragrafo) {
+  return paragrafo.trim().split(/(?<=[.!?…]["”’)]?)\s+(?=["“(]?[A-Z0-9])/).filter(Boolean);
+}
+
+function _prefsLeitura() {
+  try { return JSON.parse(localStorage.getItem(CHAVE_VOZ_LEITURA) || "{}") || {}; } catch { return {}; }
+}
+
+function _vozesIngles() {
+  const boa = (v) => (/(enhanced|premium|natural|neural|google us|samantha|ava|allison)/i.test(v.name) ? 0 : 1)
+    + (/en[-_]US/i.test(v.lang) ? 0 : 0.5);
+  return window.speechSynthesis.getVoices().filter((v) => /^en[-_]/i.test(v.lang)).sort((a, b) => boa(a) - boa(b));
+}
+
+// Marca a palavra que está sendo falada sem mexer no DOM (CSS Custom
+// Highlight). Onde o aparelho não avisa a palavra, fica só a frase.
+function marcarPalavraFalada(el, inicio, tamanho) {
+  if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined") return;
+  CSS.highlights.delete("vc-falando");
+  if (!el || inicio == null) return;
+  const texto = el.textContent;
+  const fim = tamanho ? inicio + tamanho : inicio + (texto.slice(inicio).match(/^[A-Za-z'’-]+/)?.[0].length || 0);
+  if (fim <= inicio) return;
+  const andar = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let pos = 0, achouInicio = false;
+  for (let n = andar.nextNode(); n; n = andar.nextNode()) {
+    const t = n.textContent.length;
+    if (!achouInicio && inicio < pos + t) { range.setStart(n, inicio - pos); achouInicio = true; }
+    if (achouInicio && fim <= pos + t) { range.setEnd(n, fim - pos); CSS.highlights.set("vc-falando", new Highlight(range)); return; }
+    pos += t;
+  }
+}
+
+function useLeituraEmVoz(frases, caixaRef) {
+  const [atual, setAtual] = useState(0);
+  const [tocando, setTocando] = useState(false);
+  const [terminou, setTerminou] = useState(false);
+  const [taxa, setTaxa] = useState(() => (_prefsLeitura().taxa === 0.75 ? 0.75 : 1));
+  const [vozes, setVozes] = useState([]);
+  const [voz, setVoz] = useState(() => _prefsLeitura().voz || "");
+  const geracao = useRef(0);
+  const fala = useRef(null);   // o Chrome perde o onend se a fala for coletada
+
+  useEffect(() => {
+    if (!temVoz) return undefined;
+    const carregar = () => setVozes(_vozesIngles());
+    carregar();
+    window.speechSynthesis.addEventListener("voiceschanged", carregar);
+    const parar = () => { geracao.current++; window.speechSynthesis.cancel(); };
+    window.addEventListener("pagehide", parar);
+    return () => {
+      window.speechSynthesis.removeEventListener("voiceschanged", carregar);
+      window.removeEventListener("pagehide", parar);
+      parar();
+      marcarPalavraFalada(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(CHAVE_VOZ_LEITURA, JSON.stringify({ taxa, voz })); } catch { /* cheio */ }
+  }, [taxa, voz]);
+
+  const falarFrase = useCallback((i, opcoes = {}) => {
+    const g = ++geracao.current;
+    const sint = window.speechSynthesis;
+    sint.cancel();
+    marcarPalavraFalada(null);
+    const u = new SpeechSynthesisUtterance(frases[i]);
+    u.lang = "en-US";
+    u.rate = (opcoes.taxa ?? taxa) * 0.95;
+    const nome = opcoes.voz ?? voz;
+    const escolhida = vozes.find((v) => v.name === nome) || vozes[0];
+    if (escolhida) u.voice = escolhida;
+    u.onboundary = (e) => {
+      if (g !== geracao.current || (e.name && e.name !== "word")) return;
+      marcarPalavraFalada(caixaRef.current?.querySelector(`[data-frase="${i}"]`), e.charIndex, e.charLength);
+    };
+    u.onend = () => {
+      if (g !== geracao.current) return;
+      marcarPalavraFalada(null);
+      if (i < frases.length - 1) { setAtual(i + 1); falarFrase(i + 1, opcoes); }
+      else { setTocando(false); setTerminou(true); setAtual(0); }
+    };
+    fala.current = u;
+    sint.speak(u);
+  }, [frases, taxa, voz, vozes, caixaRef]);
+
+  const tocar = useCallback((i = atual, opcoes) => {
+    if (!temVoz || !frases.length) return;
+    setAtual(i); setTocando(true); setTerminou(false);
+    falarFrase(i, opcoes);
+  }, [atual, frases.length, falarFrase]);
+
+  // Pausar = parar e lembrar a frase: o pause() nativo trava no Android.
+  const pausar = useCallback(() => {
+    geracao.current++;
+    if (temVoz) window.speechSynthesis.cancel();
+    marcarPalavraFalada(null);
+    setTocando(false);
+  }, []);
+
+  const irPara = (i) => {
+    const alvo = Math.min(Math.max(i, 0), frases.length - 1);
+    if (tocando) tocar(alvo); else { setAtual(alvo); setTerminou(false); }
+  };
+
+  return {
+    atual, tocando, terminou, taxa, vozes, voz, tocar, pausar,
+    anterior: () => irPara(atual - 1), proxima: () => irPara(atual + 1),
+    mudarTaxa: (t) => { setTaxa(t); if (tocando) tocar(atual, { taxa: t }); },
+    mudarVoz: (v) => { setVoz(v); if (tocando) tocar(atual, { voz: v }); },
+  };
+}
+
+function PlayerLeitura({ leitura, total }) {
+  const { atual, tocando, terminou, taxa, vozes, voz } = leitura;
+  const comecou = tocando || atual > 0;
+  return (
+    <div className="vc-pg-player" role="region" aria-label="Ouvir a página">
+      <div className="vc-pg-player-prog" aria-hidden="true">
+        <span style={{ width: `${terminou ? 100 : (atual / total) * 100}%` }} />
+      </div>
+      <div className="vc-pg-player-linha">
+        <button type="button" className="vc-pg-player-btn" onClick={leitura.anterior} disabled={atual === 0} aria-label="Frase anterior">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z" /></svg>
+        </button>
+        <button type="button" className="vc-pg-player-btn play" onClick={() => (tocando ? leitura.pausar() : leitura.tocar())}
+          aria-label={tocando ? "Pausar" : "Ouvir a página"}>
+          {tocando
+            ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z" /></svg>
+            : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z" /></svg>}
+        </button>
+        <button type="button" className="vc-pg-player-btn" onClick={leitura.proxima} disabled={atual >= total - 1} aria-label="Próxima frase">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z" /></svg>
+        </button>
+        <span className="vc-pg-player-pos" aria-live="polite">
+          {terminou ? "Página lida. Ouvir de novo?" : comecou ? <>Frase <b>{atual + 1}</b> de {total}</> : "Ouvir a página"}
+        </span>
+        <div className="vc-pg-player-vel" role="group" aria-label="Velocidade">
+          {[[0.75, "0,75x"], [1, "1x"]].map(([t, rotulo]) => (
+            <button key={t} type="button" aria-pressed={taxa === t} onClick={() => leitura.mudarTaxa(t)}>{rotulo}</button>
+          ))}
+        </div>
+      </div>
+      {vozes.length > 1 && (
+        <label className="vc-pg-player-voz">
+          Voz do aparelho
+          <select value={vozes.some((v) => v.name === voz) ? voz : vozes[0].name} onChange={(e) => leitura.mudarVoz(e.target.value)}>
+            {vozes.map((v) => <option key={`${v.name}-${v.lang}`} value={v.name}>{v.name} · {v.lang}</option>)}
+          </select>
+        </label>
+      )}
+    </div>
+  );
+}
+
 export function LerPagina({ deck, aoVoltar }) {
   const online = useOnline();
   const [dados, setDados] = useState(null);
@@ -920,6 +1084,41 @@ export function LerPagina({ deck, aoVoltar }) {
   // Palavra do deck: { palavra }. Palavra solta: { livre: true, texto,
   // item?, erro?, adicionando?, adicionada? }.
   const [tocada, setTocada] = useState(null);
+  // Frase da palavra tocada: o painel oferece ouvir a partir dela.
+  const [fraseTocada, setFraseTocada] = useState(null);
+  const textoRef = useRef(null);
+  const paragrafos = useMemo(
+    () => (dados?.texto || "").trim().split(/\n\s*\n/).filter((p) => p.trim()).map(dividirFrases),
+    [dados?.texto],
+  );
+  const frases = useMemo(() => paragrafos.flat(), [paragrafos]);
+  const leitura = useLeituraEmVoz(frases, textoRef);
+
+  // Frase lida sempre à vista, sem ficar atrás do player.
+  useEffect(() => {
+    if (!leitura.tocando) return;
+    const el = textoRef.current?.querySelector(`[data-frase="${leitura.atual}"]`);
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < 70 || r.bottom > window.innerHeight - 190) {
+      const suave = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      el.scrollIntoView({ block: "center", behavior: suave ? "smooth" : "auto" });
+    }
+  }, [leitura.atual, leitura.tocando]);
+
+  // Tocar numa palavra pausa a leitura (a tradução vem com a voz quieta).
+  function aoTocarNoTexto(e) {
+    const el = e.target.closest?.("[data-frase]");
+    if (!el || !e.target.closest(".vc-pg-palavra, .vc-pg-livre")) return;
+    setFraseTocada(Number(el.dataset.frase));
+    if (leitura.tocando) leitura.pausar();
+  }
+
+  function ouvirDaqui() {
+    const i = fraseTocada;
+    setTocada(null);
+    leitura.tocar(i);
+  }
 
   const carregar = useCallback(async () => {
     setErro("");
@@ -931,8 +1130,16 @@ export function LerPagina({ deck, aoVoltar }) {
   }, [deck.id]);
   useEffect(() => { carregar(); }, [carregar]);
 
+  const refAlternar = useRef(null);
+  refAlternar.current = () => (leitura.tocando ? leitura.pausar() : leitura.tocar());
   useEffect(() => {
-    const fechar = (e) => { if (e.key === "Escape") setTocada(null); };
+    const fechar = (e) => {
+      if (e.key === "Escape") setTocada(null);
+      if (e.key === " " && !e.target.closest?.("button, input, textarea, select, [role=button]")) {
+        e.preventDefault();
+        refAlternar.current();
+      }
+    };
     window.addEventListener("keydown", fechar);
     return () => window.removeEventListener("keydown", fechar);
   }, []);
@@ -974,7 +1181,7 @@ export function LerPagina({ deck, aoVoltar }) {
   const faltam = total - (dados?.aprendidas || 0);
 
   return (
-    <div className="pagina">
+    <div className={`pagina${temVoz && dados && frases.length ? " vc-pg-com-voz" : ""}`}>
       <header className="topo">
         <div className="topo-esquerda">
           <button className="botao-texto" onClick={aoVoltar}>← Voltar</button>
@@ -1014,11 +1221,24 @@ export function LerPagina({ deck, aoVoltar }) {
                 <span className="vc-pg-leg falta">ainda aprendendo</span>
               </p>
             </div>
-            <article className="vc-pg-texto-ler" lang="en">
-              {dados.texto.trim().split(/\n\s*\n/).map((par, i) => (
-                <p key={i}>{marcarPalavras(par, formas, tocada,
-                  (palavra) => setTocada(palavra ? { palavra } : null), tocarLivre)}</p>
-              ))}
+            <article className="vc-pg-texto-ler" lang="en" ref={textoRef} onClickCapture={aoTocarNoTexto}>
+              {(() => {
+                let n = 0;
+                return paragrafos.map((par, i) => (
+                  <p key={i}>{par.map((frase, j) => {
+                    const k = n++;
+                    const agora = k === leitura.atual && (leitura.tocando || leitura.atual > 0) && !leitura.terminou;
+                    return (
+                      <span key={j}>
+                        {j > 0 && " "}
+                        <span data-frase={k} className={`vc-pg-frase${agora ? " agora" : ""}`}>
+                          {marcarPalavras(frase, formas, tocada, (palavra) => setTocada(palavra ? { palavra } : null), tocarLivre)}
+                        </span>
+                      </span>
+                    );
+                  })}</p>
+                ));
+              })()}
             </article>
             <p className="vc-pg-ler-dica">
               Toque em qualquer palavra para ver a tradução. Se uma que não está sublinhada te travou, adicione ao deck.
@@ -1026,6 +1246,7 @@ export function LerPagina({ deck, aoVoltar }) {
           </>
         )}
       </main>
+      {temVoz && dados && frases.length > 0 && <PlayerLeitura leitura={leitura} total={frases.length} />}
       {doDeck && (
         <div className="vc-pg-dica-palavra" role="dialog" aria-label={doDeck.palavra}>
           <div className="vc-pg-dp-linha">
@@ -1042,6 +1263,9 @@ export function LerPagina({ deck, aoVoltar }) {
             </span>
             <button type="button" className="botao-texto vc-pg-dp-fechar" onClick={() => setTocada(null)} aria-label="Fechar">✕</button>
           </div>
+          {temVoz && fraseTocada != null && (
+            <button type="button" className="vc-pg-dp-daqui" onClick={ouvirDaqui}>▶ Ouvir desta frase</button>
+          )}
         </div>
       )}
       {tocada?.livre && (
@@ -1065,6 +1289,9 @@ export function LerPagina({ deck, aoVoltar }) {
             <button type="button" className="botao-principal vc-pg-dp-add" onClick={adicionar} disabled={tocada.adicionando}>
               {tocada.adicionando ? "Adicionando…" : "Não sei esta · adicionar ao deck"}
             </button>
+          )}
+          {temVoz && fraseTocada != null && (
+            <button type="button" className="vc-pg-dp-daqui" onClick={ouvirDaqui}>▶ Ouvir desta frase</button>
           )}
         </div>
       )}
