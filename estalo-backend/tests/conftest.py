@@ -18,6 +18,12 @@ conftest.py antes de qualquer teste.
 import os
 
 os.environ["TESTING"] = "true"
+# A reserva de IA (OpenAI) nunca vai pra rede na suíte. Sem isto, a chave
+# do .env de dev entra: com crédito na conta, os testes que simulam a
+# Gemini caindo recebiam resposta de verdade (falhando, e gastando crédito)
+# -- visto em 2026-12-18, logo depois da recarga. Teste que precisa da
+# chave a liga com monkeypatch.
+os.environ["OPENAI_API_KEY"] = ""
 
 import pytest
 from fastapi.testclient import TestClient

@@ -30,7 +30,7 @@ errado.
 """
 import json
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
@@ -45,7 +45,8 @@ from app.services import fila
 from app.services.ai import IAError, QuotaExceededError
 from app.services.roteiro_audio import VOZES, gerar_roteiro, tamanho_do_bloco
 from app.services import audio_storage
-from app.services.tts import TAXA_PADRAO, sintetizar_bloco
+from app.services import tts
+from app.services.tts import TAXA_PADRAO, TTSError, sintetizar_bloco
 
 router = APIRouter(prefix="/decks/{deck_id}/audio", tags=["Áudio"])
 
@@ -190,13 +191,81 @@ def _blocos_alinhados(audio: DeckAudio) -> list:
     return blocos + [None] * (len(audio.roteiro) - len(blocos))
 
 
+# Reserva da voz (OpenAI), desde 2026-12-18. Ela é paga e a Gemini não:
+# o teto impede que o podcast gaste o crédito que mantém o resto da IA de
+# pé. 20 min por pessoa em 24h = ~2 episódios de 10 min (~US$ 0,30).
+TETO_RESERVA_S = 20 * 60
+# Se a Gemini não respondeu no primeiro bloco, sobra este tempo pra OpenAI
+# gravar o mesmo bloco na mesma função (ela grava as falas em paralelo,
+# ~4s medidos).
+ORCAMENTO_GEMINI_ANTES_DA_RESERVA_S = 32
+
+
+def _provedor_do_episodio(audio: DeckAudio) -> str | None:
+    """De quem é a voz deste episódio: a do primeiro bloco guardado. Blocos
+    de antes da reserva não dizem e são da Gemini."""
+    for b in audio.blocos_mp3 or []:
+        if b:
+            return b.get("voz", tts.PROVEDOR_GEMINI)
+    return None
+
+
+def _segundos_na_reserva(user_id: int, db: Session) -> float:
+    desde = (datetime.utcnow() - timedelta(hours=24)).isoformat()
+    audios = db.query(DeckAudio).join(Deck, Deck.id == DeckAudio.deck_id).filter(Deck.owner_id == user_id).all()
+    return sum(
+        b["amostras"] / (b.get("taxa") or TAXA_PADRAO)
+        for a in audios for b in (a.blocos_mp3 or [])
+        if b and b.get("voz") == tts.PROVEDOR_OPENAI and (b.get("em") or "") >= desde
+    )
+
+
+def _cabe_na_reserva(user_id: int, segundos: float, db: Session) -> bool:
+    """`segundos` na velocidade da Gemini; a OpenAI fala mais devagar."""
+    previstos = segundos * tts.FATOR_DURACAO_OPENAI
+    return tts.openai_disponivel() and _segundos_na_reserva(user_id, db) + previstos <= TETO_RESERVA_S
+
+
+def _segundos_do_bloco(falas: list[dict]) -> float:
+    return tts.estimar_segundos([(f["quem"], f["texto"]) for f in falas])
+
+
+def _sintetizar_no_provedor(audio: DeckAudio, indice: int, user_id: int, db: Session) -> tuple[bytes, int, str]:
+    """Grava o bloco com a voz do episódio. Episódio sem bloco ainda: tenta
+    a Gemini e, se ela falhar, o episódio nasce na OpenAI."""
+    falas = audio.roteiro[indice]["falas"]
+    provedor = _provedor_do_episodio(audio)
+    if provedor == tts.PROVEDOR_OPENAI:
+        if not _cabe_na_reserva(user_id, _segundos_do_bloco(falas), db):
+            raise TTSError("Teto diário da voz reserva atingido")
+        pcm, taxa = sintetizar_bloco(falas, user_id=user_id, db=db, vozes=VOZES, provedor=tts.PROVEDOR_OPENAI)
+        return pcm, taxa, tts.PROVEDOR_OPENAI
+    if provedor == tts.PROVEDOR_GEMINI:
+        pcm, taxa = sintetizar_bloco(falas, user_id=user_id, db=db, vozes=VOZES)
+        return pcm, taxa, tts.PROVEDOR_GEMINI
+    try:
+        pcm, taxa = sintetizar_bloco(falas, user_id=user_id, db=db, vozes=VOZES,
+                                     timeout=ORCAMENTO_GEMINI_ANTES_DA_RESERVA_S)
+        return pcm, taxa, tts.PROVEDOR_GEMINI
+    except QuotaExceededError:
+        raise
+    except TTSError as e:
+        if not _cabe_na_reserva(user_id, sum(_segundos_do_bloco(b["falas"]) for b in audio.roteiro), db):
+            raise
+        print(f"[tts_reserva] deck={audio.deck_id} bloco={indice} gemini={e!r}")
+        pcm, taxa = sintetizar_bloco(falas, user_id=user_id, db=db, vozes=VOZES,
+                                     timeout=tts.ORCAMENTO_BLOCO_S - ORCAMENTO_GEMINI_ANTES_DA_RESERVA_S,
+                                     provedor=tts.PROVEDOR_OPENAI)
+        return pcm, taxa, tts.PROVEDOR_OPENAI
+
+
 def _gravar_bloco(audio: DeckAudio, indice: int, user_id: int, db: Session) -> tuple[bytes, bytes, int, int, bool]:
     """Sintetiza um bloco, comprime e tenta guardar no Blob. Lança IAError.
 
     Devolve (pcm, mp3, taxa, amostras, guardou). O PCM só serve ao app da
     fase 1, que ainda pede o formato antigo.
     """
-    pcm, taxa = sintetizar_bloco(audio.roteiro[indice]["falas"], user_id=user_id, db=db, vozes=VOZES)
+    pcm, taxa, provedor = _sintetizar_no_provedor(audio, indice, user_id, db)
     taxa = taxa or TAXA_PADRAO
     amostras = len(pcm) // 2
     mp3 = audio_storage.codificar_mp3(pcm, taxa)
@@ -204,12 +273,30 @@ def _gravar_bloco(audio: DeckAudio, indice: int, user_id: int, db: Session) -> t
     url = audio_storage.guardar(audio_storage.caminho_do_bloco(user_id, audio.deck_id, audio, indice), mp3)
     if url:
         blocos = _blocos_alinhados(audio)
-        blocos[indice] = {"url": url, "amostras": amostras, "taxa": taxa, "bytes": len(mp3)}
+        blocos[indice] = {"url": url, "amostras": amostras, "taxa": taxa, "bytes": len(mp3),
+                          "voz": provedor, "em": datetime.utcnow().isoformat()}
         # Lista NOVA, não a mesma mutada: o SQLAlchemy só percebe que uma
         # coluna JSON mudou quando ela recebe outro objeto.
         audio.blocos_mp3 = blocos
         db.commit()
     return pcm, mp3, taxa, amostras, bool(url)
+
+
+def _regravar_na_reserva(audio: DeckAudio | None, user_id: int, db: Session) -> bool:
+    """A Gemini parou no meio de um episódio dela e não voltou. Em vez de
+    desistir, o episódio inteiro recomeça na OpenAI -- inteiro, porque
+    metade com uma voz e metade com outra soaria como outras pessoas. A
+    versão (created_at) muda pra nenhum aparelho emendar blocos velhos."""
+    if audio is None or _provedor_do_episodio(audio) != tts.PROVEDOR_GEMINI:
+        return False
+    if not _cabe_na_reserva(user_id, sum(_segundos_do_bloco(b["falas"]) for b in audio.roteiro), db):
+        return False
+    urls = audio_storage.urls_de(audio.blocos_mp3)
+    audio.blocos_mp3 = [None] * len(audio.roteiro)
+    audio.created_at = datetime.utcnow()
+    db.commit()
+    audio_storage.apagar(urls)
+    return True
 
 
 def _cancelar_gravacao(deck_id: int, db: Session) -> None:
@@ -311,6 +398,12 @@ def gravar_bloco(
 
     if formato == "mp3":
         return _resposta_mp3(mp3, taxa, amostras, origem="gravado")
+    if len(pcm) > tts.BYTES_MAX_RESPOSTA:
+        # Só a voz reserva passa disto (fala mais devagar). O app da fase 1
+        # receberia o PCM cortado e tocaria chiado; o bloco já ficou
+        # guardado, e o app atual baixa em MP3.
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "Atualize o app para ouvir este áudio.")
     return Response(
         content=pcm,
         media_type="application/octet-stream",
@@ -479,6 +572,9 @@ def executar_passo(msg: dict, db: Session) -> str:
     except (IAError, _NaoGuardou) as e:
         print(f"[gravacao] deck={gravacao.deck_id} tentativa={tentativa} erro={e!r}")
         if tentativa >= len(ATRASOS_S):
+            if not isinstance(e, _NaoGuardou) and _regravar_na_reserva(audio, gravacao.user_id, db):
+                print(f"[gravacao] deck={gravacao.deck_id} regravando na voz reserva")
+                return _agendar(gravacao, seq + 1, 0, 0, db, "reserva")
             return _falhar(gravacao, MENSAGEM_DESISTIU, db)
         return _agendar(gravacao, seq + 1, tentativa + 1, ATRASOS_S[tentativa], db, "esperando")
 

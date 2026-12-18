@@ -35,6 +35,7 @@ medidor separado é fase 4 (ver docs do projeto).
 import base64
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import sentry_sdk
@@ -105,6 +106,30 @@ MAX_SEGUNDOS_POR_BLOCO = 75
 ORCAMENTO_BLOCO_S = 52
 
 _RETRY_STATUS = {429, 500, 502, 503, 504}
+
+# --- Reserva: a voz da OpenAI (desde 2026-12-18) ---------------------------
+# A Gemini do Estalo está no plano gratuito e o limite diário de voz acaba.
+# A OpenAI só grava UMA voz por pedido, então cada fala vira um pedido (em
+# paralelo) e o bloco é emendado aqui. Vozes escolhidas pelo usuário ouvindo
+# amostras do mesmo trecho (docs/prototipos-podcast-reserva): echo e nova.
+# O mapa é pela voz da Gemini, então segue o VOZES do roteiro.
+PROVEDOR_GEMINI = "gemini"
+PROVEDOR_OPENAI = "openai"
+OPENAI_TTS_URL = "https://api.openai.com/v1/audio/speech"
+OPENAI_TTS_MODELO = "gpt-4o-mini-tts"
+VOZES_OPENAI = {VOZ_HOMEM: "echo", VOZ_MULHER: "nova"}
+OPENAI_TTS_INSTRUCOES = (
+    "Fale em português do Brasil, com sotaque brasileiro natural. Tom de conversa leve "
+    "entre dois amigos estudando juntos, num podcast. Pronuncie termos técnicos em inglês "
+    "como um profissional brasileiro da área."
+)
+# Silêncio entre duas falas. Na Gemini os dois locutores saem numa gravação
+# só, com a respiração natural da troca; aqui cada fala é um arquivo.
+INTERVALO_ENTRE_FALAS_S = 0.3
+# Medido em 2026-12-18 com echo/nova: o bloco previsto em 34,6s (pela
+# velocidade da Gemini) saiu com 45,3s, ~4,5s disso pausas. A fala em si
+# é ~1,2x mais lenta.
+FATOR_DURACAO_OPENAI = 1.2
 
 
 class TTSError(IAError):
@@ -307,6 +332,47 @@ def sintetizar(
     raise TTSError("Nenhum modelo de TTS respondeu. " + " | ".join(erros))
 
 
+def openai_disponivel() -> bool:
+    return bool(settings.OPENAI_API_KEY)
+
+
+def _fala_openai(texto: str, voz: str, timeout: float) -> bytes:
+    try:
+        resp = httpx.post(
+            OPENAI_TTS_URL,
+            json={"model": OPENAI_TTS_MODELO, "voice": voz, "input": texto,
+                  "instructions": OPENAI_TTS_INSTRUCOES, "response_format": "pcm"},
+            headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+            timeout=timeout,
+        )
+    except httpx.RequestError as e:
+        raise TTSError(f"Falha ao conectar no TTS da OpenAI: {e}") from e
+    if resp.status_code >= 400:
+        raise TTSError(f"OpenAI TTS recusou ({resp.status_code}): {resp.text[:200]}")
+    pcm = resp.content
+    return pcm[: len(pcm) - len(pcm) % 2]   # alinhado em amostras de 16 bits
+
+
+def _bloco_openai(falas: list[dict], vozes: dict[str, str], timeout: int) -> tuple[bytes, int]:
+    """Grava o bloco pela OpenAI: uma fala por pedido, todas ao mesmo tempo."""
+    if not openai_disponivel():
+        raise TTSError("Chave da OpenAI não configurada")
+    try:
+        mapa = {quem: VOZES_OPENAI[voz] for quem, voz in vozes.items()}
+    except KeyError as e:
+        raise TTSError(f"Voz sem par na OpenAI: {e}") from e
+    with ThreadPoolExecutor(max_workers=min(8, len(falas))) as ex:
+        partes = list(ex.map(lambda f: _fala_openai(f["texto"], mapa[f["quem"]], timeout), falas))
+    pcm = b""
+    for i, (f, parte) in enumerate(zip(falas, partes)):
+        pcm += parte
+        if f.get("pausa"):
+            pcm += silencio(PAUSA_PARA_PENSAR_S, TAXA_PADRAO)
+        elif i < len(falas) - 1:
+            pcm += silencio(INTERVALO_ENTRE_FALAS_S, TAXA_PADRAO)
+    return pcm, TAXA_PADRAO
+
+
 def silencio(segundos: float, taxa: int) -> bytes:
     """PCM 16-bit mono zerado. Número par de bytes, sempre: um byte a
     mais desalinharia todas as amostras seguintes e viraria chiado."""
@@ -319,8 +385,13 @@ def sintetizar_bloco(
     db,
     vozes: dict[str, str],
     timeout: int = ORCAMENTO_BLOCO_S,
+    provedor: str = PROVEDOR_GEMINI,
 ) -> tuple[bytes, int]:
     """Grava um bloco do roteiro, com o silêncio de cada pausa no lugar.
+
+    `provedor` diz de quem é a voz. Quem escolhe é o router: um episódio
+    inteiro sai de um provedor só (vozes diferentes no meio da conversa
+    soariam como outras pessoas).
 
     `falas` é [{"quem", "texto", "pausa"?}]. O modelo de voz não sabe
     fazer silêncio sob encomenda (reticências viram ~0,7s, medido), então
@@ -334,6 +405,18 @@ def sintetizar_bloco(
     masculina") daria vozes diferentes à mesma pessoa em trechos
     diferentes.
     """
+    if provedor == PROVEDOR_OPENAI:
+        if not falas:
+            raise TTSError("Roteiro vazio")
+        pares_falas = [(f["quem"], f["texto"]) for f in falas]
+        if not check_and_consume_tokens(user_id, estimar_tokens_audio(pares_falas), db):
+            raise QuotaExceededError("Limite diário de uso da IA atingido. Tente novamente amanhã.")
+        # Sem o teto de BYTES_MAX_RESPOSTA aqui: a OpenAI fala ~20% mais
+        # devagar (FATOR_DURACAO_OPENAI) e um bloco cheio passaria dele. O
+        # teto só vale pra quem recebe PCM cru (o app da fase 1), e é
+        # conferido lá, no router; o resto recebe MP3.
+        return _bloco_openai(falas, vozes, max(10, timeout - 5))
+
     trechos: list[list[tuple[str, str]]] = [[]]
     pausa_depois: list[bool] = []
     for f in falas:
