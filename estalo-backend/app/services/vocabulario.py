@@ -410,6 +410,23 @@ def paragrafo_com(texto: str, forma: str) -> str | None:
     return None
 
 
+def _e_a_palavra_tocada(dado: dict, tocada: str) -> bool:
+    """A IA explicou a palavra tocada e não a vizinha? (O modelo leve já
+    devolveu "codebase" pra quem tocou "original" em "original factors,
+    codebase".) Vale se a IA listou a forma tocada entre as da página, ou
+    se uma palavra da resposta começa igual (suggests -> suggest; rather ->
+    rather than)."""
+    alvo = [p.lower() for p in tocada.split()]
+    formas = [f.lower() for f in dado.get("na_pagina") or [] if isinstance(f, str)]
+    if " ".join(alvo) in formas or any(" ".join(alvo) in f.split() for f in formas):
+        return True
+    palavras = str(dado.get("palavra") or "").lower().split()
+    def parecidas(a: str, b: str) -> bool:
+        n = min(4, len(a), len(b))
+        return a[:n] == b[:n] and (n >= 4 or a == b)
+    return all(any(parecidas(a, b) for b in palavras) for a in alvo)
+
+
 def explicar_palavra_tocada(texto: str, tocada: str, user_id: int, db: Session) -> dict | None:
     """Card completo de uma palavra da página que a pessoa tocou na leitura,
     com a frase do livro como primeiro exemplo. None se a palavra não está
@@ -417,19 +434,24 @@ def explicar_palavra_tocada(texto: str, tocada: str, user_id: int, db: Session) 
     paragrafo = paragrafo_com(texto, tocada)
     if paragrafo is None:
         return None
-    bruto = _chamar_ia(
-        json.dumps({"tocou": tocada, "trecho_da_pagina": paragrafo}, ensure_ascii=False),
-        user_id, db, timeout=25, instrucao_sistema=_INSTRUCAO_TOCADA, desabilitar_thinking=True,
-        model=MODELO_TOCADA,
-    )
-    try:
-        dado = json.loads(_limpar_json(bruto))
-    except json.JSONDecodeError as e:
-        raise IAError("A IA não devolveu um JSON válido") from e
-    if isinstance(dado, list) and dado:
-        dado = dado[0]
-    if not isinstance(dado, dict):
-        raise IAError("A IA não devolveu a palavra")
+    for _ in range(2):   # se a IA explicar a palavra errada, pergunta de novo
+        bruto = _chamar_ia(
+            json.dumps({"tocou": tocada, "trecho_da_pagina": paragrafo}, ensure_ascii=False),
+            user_id, db, timeout=25, instrucao_sistema=_INSTRUCAO_TOCADA, desabilitar_thinking=True,
+            model=MODELO_TOCADA,
+        )
+        try:
+            dado = json.loads(_limpar_json(bruto))
+        except json.JSONDecodeError as e:
+            raise IAError("A IA não devolveu um JSON válido") from e
+        if isinstance(dado, list) and dado:
+            dado = dado[0]
+        if not isinstance(dado, dict):
+            raise IAError("A IA não devolveu a palavra")
+        if _e_a_palavra_tocada(dado, tocada):
+            break
+    else:
+        raise IAError(f"A IA explicou outra palavra em vez de {tocada!r}")
     # A forma tocada vale sempre: a IA às vezes só devolve a de dicionário
     # ("remove"), que não está escrita na página ("removes").
     dado = {**dado, "na_pagina": [*(dado.get("na_pagina") or []), tocada]}

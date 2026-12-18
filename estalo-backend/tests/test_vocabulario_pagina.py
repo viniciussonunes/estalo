@@ -330,3 +330,33 @@ def test_pagina_salva_com_hifen_do_pdf_aparece_arrumada(client, auth, ia, monkey
     r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "organization"})
     assert r.status_code == 200, r.text
     assert "organization" in pedidos[0]["prompt"]["trecho_da_pagina"]
+
+
+@pytest.mark.parametrize("tocada, palavra, formas, ok", [
+    ("original", "original", ["original"], True),
+    ("original", "codebase", ["codebase"], False),   # a vizinha: visto em produção
+    ("suggests", "suggest", [], True),
+    ("rather", "rather than", ["rather than"], True),
+    ("went", "go", ["went"], True),
+    ("went", "go", [], False),
+])
+def test_confere_se_a_ia_explicou_a_palavra_tocada(tocada, palavra, formas, ok):
+    assert servico._e_a_palavra_tocada({"palavra": palavra, "na_pagina": formas}, tocada) is ok
+
+
+def test_ia_explica_a_vizinha_pergunta_de_novo_e_depois_desiste(client, auth, ia, monkeypatch):
+    deck = _deck_com_pagina(client, auth, ia)
+    respostas = [_item_pagina("bottleneck", ["bottleneck"], "…the database becomes the **bottleneck**."),
+                 _item_pagina("pitfall", ["pitfall"], "The first pitfall is stale data.")]
+    chamadas = []
+
+    def falsa(*a, **k):
+        chamadas.append(1)
+        return json.dumps(respostas[min(len(chamadas), 2) - 1])
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "pitfall"})
+    assert r.status_code == 200 and r.json()["palavra"] == "pitfall" and len(chamadas) == 2
+
+    monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: json.dumps(respostas[0]))
+    r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "pitfall"})
+    assert r.status_code == 503
