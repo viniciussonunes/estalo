@@ -200,11 +200,20 @@ def test_leitura_de_deck_de_outra_pessoa_e_404(client, auth, ia):
     ("SÁ·tōl", False),              # letra que não é do português
     ("RÁ·ðer ðan", False),          # idem (ð), visto na IA de verdade
     ("DI·fren·S", False),           # sílaba sem vogal
-    ("tudo minúsculo", False),      # sem sílaba tônica
+    ("tu·do mi·NÚS·cu·lo", True),
+    ("de·vel·op", False),           # várias sílabas, nenhuma tônica
     ("/prɪˈtɛnd/", False),          # IPA
 ])
 def test_regra_da_pronuncia_escrita(fala, ok):
     assert (servico._fala_valida(fala) == fala) is ok
+
+
+@pytest.mark.parametrize("fala,esperado", [
+    ("mâst", "MÂST"), ("di", "DI"), ("uén", "UÉN"), ("pail ap", "PAIL AP"),   # visto na IA de verdade (when, must, the)
+    ("MÂST", "MÂST"),
+])
+def test_palavra_de_uma_silaba_em_minusculo_vira_tonica(fala, esperado):
+    assert servico._fala_valida(fala) == esperado
 
 
 def test_ja_estuda_reconhece_flexoes_simples():

@@ -500,3 +500,14 @@ test("rede lenta não impede tocar numa palavra: só a queda de verdade", async 
   await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
   expect(ref.explicar).toEqual([{ palavra: "pitfall" }]);
 });
+
+test("explicação guardada sem pronúncia é pedida de novo quando há internet", async ({ page }) => {
+  const ref = await abrir(page);
+  await page.evaluate((item) => localStorage.setItem("estalo_explicadas",
+    JSON.stringify([{ k: "1:77:pitfall", item: { ...item, fala: "" } }])), PITFALL);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("PÍT·fól");
+  expect(ref.explicar).toHaveLength(1);
+});

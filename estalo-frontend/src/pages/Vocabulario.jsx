@@ -227,7 +227,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
     setAlvo(el);
     falar(texto);
     const pronto = explicadaGuardada(deck.id, texto);
-    if (pronto) { setTocada({ texto, item: pronto }); return; }
+    if (pronto && (pronto.fala || conexao === "fora")) { setTocada({ texto, item: pronto }); return; }
     if (conexao === "fora") { setTocada({ texto, erro: "Sem internet: a tradução precisa da IA." }); return; }
     setTocada({ texto });
     try {
@@ -898,6 +898,8 @@ function _explicadas() {
 }
 const _chaveExplicada = (deckId, palavra) => `${token.usuarioId()}:${deckId}:${palavra.toLowerCase()}`;
 
+// Guardada sem pronúncia (até 2026-12-18 o servidor descartava a de uma
+// sílaba, "when", "must"): com internet, quem chama pede de novo.
 function explicadaGuardada(deckId, palavra) {
   const k = _chaveExplicada(deckId, palavra);
   return _explicadas().find((e) => e.k === k)?.item ?? null;
@@ -1157,7 +1159,7 @@ export function LerPagina({ deck, aoVoltar }) {
     if (tocada?.livre && tocada.texto.toLowerCase() === chave) { setTocada(null); return; }
     falar(texto);
     const pronto = explicadaGuardada(deck.id, texto);
-    if (pronto) { setTocada({ livre: true, texto, item: pronto }); return; }
+    if (pronto && (pronto.fala || conexao === "fora")) { setTocada({ livre: true, texto, item: pronto }); return; }
     if (conexao === "fora") { setTocada({ livre: true, texto, erro: "Sem internet: a tradução de palavras fora do deck precisa da IA." }); return; }
     setTocada({ livre: true, texto });
     try {

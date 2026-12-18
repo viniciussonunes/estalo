@@ -117,7 +117,7 @@ _INSTRUCAO = """Você é professor de inglês para brasileiros de nível interme
 Para cada palavra ou expressão em inglês recebida, devolva um objeto JSON com:
 - "palavra": a palavra como o aluno escreveu, corrigindo só erro de digitação óbvio
 - "traducao": tradução curta em português (1 a 4 palavras; se tiver 2 sentidos comuns, separe com vírgula)
-- "fala": como se pronuncia, escrito do jeito que um brasileiro leria, sílabas separadas por "·" e a sílaba tônica EM MAIÚSCULAS. Exemplos: pretend -> "pri·TÉND", deadline -> "DÉD·lain", actually -> "ÉK·tchu·a·li", figure out -> "FÍ·guer ÁUT"
+- "fala": como se pronuncia, escrito do jeito que um brasileiro leria, sílabas separadas por "·" e a sílaba tônica EM MAIÚSCULAS. Exemplos: pretend -> "pri·TÉND", deadline -> "DÉD·lain", actually -> "ÉK·tchu·a·li", figure out -> "FÍ·guer ÁUT", must -> "MÂST" (uma sílaba: toda em maiúsculas)
 - "classe": classe gramatical em português (verbo, substantivo, adjetivo, advérbio, phrasal verb, expressão...)
 - "frases": exatamente 3 frases de exemplo, naturais e do dia a dia ou do trabalho, nível intermediário, cada uma como {"en": "...", "pt": "..."}. Na frase "en", marque a palavra (na forma em que aparece) com **asteriscos duplos**
 - "alerta": se for falso cognato ou confusão comum para brasileiros, uma frase curta em português explicando (ex: "Falso cognato: não é 'pretender' (isso é intend)."); senão null
@@ -146,6 +146,11 @@ _FALA_LETRAS = re.compile(r"^[A-Za-zÁÉÍÓÚÂÊÔÃÕÀÇÜáéíóúâêôã
 def _fala_valida(fala: str) -> str:
     if not fala or not _FALA_LETRAS.match(fala):
         return ""
+    # Palavra de uma sílaba não tem tônica a escolher, e a IA costuma
+    # escrevê-la toda em minúscula ("mâst", "di"): sem isto a pronúncia
+    # sumia justo nas palavras curtas (when, must, the).
+    if "·" not in fala and fala == fala.lower():
+        fala = fala.upper()
     silabas = [x for x in re.split(r"[· ]+", fala) if x]
     # Toda sílaba tem vogal ("DI·fren·S" não é pronúncia, é erro).
     if any(not re.search(r"[aeiouyáéíóúâêôãõàü]", x, re.I) for x in silabas):
@@ -228,7 +233,7 @@ _MAX_JA_ESTUDA_NO_PEDIDO = 400
 
 _CAMPOS_PAGINA = """- "palavra"
 - "na_pagina": lista com cada forma exata em que ela aparece no texto (ex: para "hit a wall": ["hits a wall"])
-- "fala": como um brasileiro leria em voz alta, só com letras do português (sem símbolos fonéticos), sílabas separadas por "·", a sílaba tônica EM MAIÚSCULAS, palavras separadas por espaço. Ex: pretend -> "pri·TÉND", pile up -> "PÁIL ÁP", subtle -> "SÁ·tou", harmless -> "RÁRM·les"
+- "fala": como um brasileiro leria em voz alta, só com letras do português (sem símbolos fonéticos), sílabas separadas por "·", a sílaba tônica EM MAIÚSCULAS, palavras separadas por espaço. Ex: pretend -> "pri·TÉND", pile up -> "PÁIL ÁP", subtle -> "SÁ·tou", harmless -> "RÁRM·les", must -> "MÂST" (uma sílaba: toda em maiúsculas)
 - "classe" (em português)
 - "traducao": tradução curta em português NO SENTIDO EM QUE APARECE NA PÁGINA (1 a 4 palavras)
 - "trecho": {"en", "pt"}: a frase da página onde ela aparece, copiada como está; se passar de 25 palavras, corte com "…" mantendo a parte com a palavra. Marque a palavra com **asteriscos duplos** no "en"
