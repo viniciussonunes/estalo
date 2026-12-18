@@ -429,3 +429,49 @@ def test_tocar_em_deck_sem_livro_funciona_com_a_frase_e_nao_vira_trecho(client, 
     monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: pytest.fail("não devia chamar a IA"))
     assert client.post(f"/vocabulario/decks/{comum['id']}/explicar", headers=auth,
                        json={"palavra": "kubernetes", "frase": "The deadline is tight."}).status_code == 422
+
+
+# ---------------------------------------------------------------- forma que é uma frase inteira
+
+FRASE_LONGA = "is actually made of up a dozen or more source code repositories"
+
+
+@pytest.mark.parametrize("forma,palavra,ok", [
+    ("actually", "actually", True), ("hits a wall", "hit a wall", True), ("rolled it out", "roll out", True),
+    ("broke", "break", True), (FRASE_LONGA, "actually", False), ("", "actually", False),
+])
+def test_forma_plausivel(forma, palavra, ok):
+    assert servico.forma_plausivel(forma, palavra) is ok
+
+
+def test_ia_que_devolve_a_frase_como_forma_nao_sublinha_a_frase(client, auth, ia, monkeypatch, ia_tocada):
+    texto = f"Your application {FRASE_LONGA}. This makes it hard."
+    r = client.post("/vocabulario/decks", headers=auth, json={
+        "titulo": "Pág", "folder_id": None, "pagina_texto": texto,
+        "itens": [_item_pagina("bottleneck", ["bottleneck"], "…the **bottleneck**.")],
+    })
+    deck = r.json()
+    pedidos, resposta, falsa = ia_tocada
+    resposta["valor"] = _item_pagina("actually", [FRASE_LONGA], f"Your application {FRASE_LONGA}.", traducao="na verdade")
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    item = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "actually"}).json()
+    assert item["na_pagina"] == ["actually"]
+
+
+def test_forma_longa_ja_salva_e_filtrada_na_leitura(client, auth, ia, db_session):
+    texto = f"Your application {FRASE_LONGA}. This makes it hard."
+    deck = client.post("/vocabulario/decks", headers=auth, json={
+        "titulo": "Pág", "folder_id": None, "pagina_texto": texto,
+        "itens": [_item_pagina("actually", ["actually"], f"Your application {FRASE_LONGA}.")],
+    }).json()
+    card = db_session.query(Card).filter(Card.deck_id == deck["id"]).one()
+    card.vocab = {**card.vocab, "na_pagina": [FRASE_LONGA]}   # salvo antes da regra
+    db_session.commit()
+    leitura = client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()
+    assert next(p for p in leitura["palavras"] if p["palavra"] == "actually")["formas"] == ["actually"]
+
+
+def test_vizinha_com_forma_de_frase_nao_engana_a_conferencia():
+    # A IA explicou "repositories" mas pôs a frase inteira (com "actually") nas formas.
+    dado = {"palavra": "repository", "na_pagina": [FRASE_LONGA]}
+    assert not servico._e_a_palavra_tocada(dado, "actually")

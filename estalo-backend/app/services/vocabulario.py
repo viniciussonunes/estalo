@@ -345,6 +345,14 @@ def _marcar_trecho(en: str, formas: list[str]) -> str:
     return en
 
 
+def forma_plausivel(forma: str, palavra: str) -> bool:
+    """A IA já devolveu a frase inteira como "forma" de "actually" ("is
+    actually made of up a dozen or more source code repositories"), e a
+    leitura sublinhava a frase toda. Forma de verdade tem no máximo duas
+    palavras a mais que a própria palavra ("roll out" -> "rolled it out")."""
+    return 0 < len(forma.split()) <= len(palavra.split()) + 2
+
+
 def _validar_item_pagina(bruto: dict, texto: str) -> dict | None:
     if not isinstance(bruto, dict):
         return None
@@ -354,7 +362,8 @@ def _validar_item_pagina(bruto: dict, texto: str) -> dict | None:
     formas = []
     for f in [*(bruto.get("na_pagina") or []), palavra]:
         f = " ".join(str(f or "").split())[:80]
-        if f and f.lower() not in {x.lower() for x in formas} and _forma_re(f).search(texto):
+        if (f and f.lower() not in {x.lower() for x in formas} and forma_plausivel(f, palavra)
+                and _forma_re(f).search(texto)):
             formas.append(f)
     trecho = bruto.get("trecho") if isinstance(bruto.get("trecho"), dict) else None
     frases = list(bruto.get("frases") or [])
@@ -447,7 +456,8 @@ def _e_a_palavra_tocada(dado: dict, tocada: str) -> bool:
     se uma palavra da resposta começa igual (suggests -> suggest; rather ->
     rather than)."""
     alvo = [p.lower() for p in tocada.split()]
-    formas = [f.lower() for f in dado.get("na_pagina") or [] if isinstance(f, str)]
+    formas = [f.lower() for f in dado.get("na_pagina") or []
+              if isinstance(f, str) and forma_plausivel(f, str(dado.get("palavra") or ""))]
     if " ".join(alvo) in formas or any(" ".join(alvo) in f.split() for f in formas):
         return True
     palavras = str(dado.get("palavra") or "").lower().split()

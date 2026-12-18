@@ -575,3 +575,18 @@ test("dicionário: na revisão, palavra que muda de sentido mostra o selo e o ba
   await expect(balao).toContainText("armadilha");
   expect(ref.explicar.at(-1)).toEqual({ palavra: "pitfall", frase: "The first pitfall is stale data.", outro_sentido: true });
 });
+
+test("ler a página: expressão do deck que quebra de linha fica no fluxo do texto", async ({ page }) => {
+  await page.setViewportSize({ width: 340, height: 760 });
+  await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  const expr = page.locator(".vc-pg-palavra", { hasText: "hits a wall" });
+  await expect(expr).toBeVisible();
+  expect(await expr.evaluate((el) => getComputedStyle(el).display)).toBe("inline");
+  // Começa na mesma linha de "Every team eventually", não num bloco à parte.
+  const { esq, parEsq } = await expr.evaluate((el) => ({
+    esq: el.getClientRects()[0].left, parEsq: el.closest("p").getBoundingClientRect().left,
+  }));
+  expect(esq - parEsq).toBeGreaterThan(40);
+});

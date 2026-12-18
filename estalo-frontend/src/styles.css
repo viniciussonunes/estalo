@@ -4003,7 +4003,12 @@ kbd {
 .vc-pg-leg.falta::before { border-bottom-style: dashed; border-color: #d97706; }
 .vc-pg-texto-ler { font-family: var(--fonte-titulo, Georgia, serif); font-size: 1.18rem; line-height: 1.75; color: var(--tinta); overflow-wrap: anywhere; }
 .vc-pg-texto-ler p { margin: 0 0 1.1rem; }
-.vc-pg-palavra { font: inherit; color: inherit; background: none; border: 0; padding: 0 1px; cursor: pointer; border-radius: 3px; }
+/* inline (e não o inline-block do botão): expressão que quebra de linha
+   continua no fluxo do texto, sublinhada linha a linha, em vez de virar um
+   bloco centralizado. */
+.vc-pg-palavra { display: inline; font: inherit; line-height: inherit; text-align: inherit; white-space: normal; color: inherit;
+  background: none; border: 0; padding: 0 1px; cursor: pointer; border-radius: 3px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .vc-pg-palavra.sabida { border-bottom: 2px solid var(--violeta); }
 .vc-pg-palavra.falta { border-bottom: 2px dashed #d97706; }
 .vc-pg-palavra.tocada { background: rgba(217, 119, 6, .16); }

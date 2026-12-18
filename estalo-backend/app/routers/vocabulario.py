@@ -29,7 +29,7 @@ from app.services.vocabulario import (
     MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
     aprendida, arrumar_texto_do_pdf, contar_palavras, em_aprendizado, explicar_palavra_tocada,
     gerar_vocabulario, juntar_hifen_pela_pagina,
-    limpar_palavras, paragrafo_com,
+    forma_plausivel, limpar_palavras, paragrafo_com,
     pct_conhecido, prever,
 )
 
@@ -418,7 +418,9 @@ def proximo(
 
 def _formas(card: Card) -> list[str]:
     vocab = card.vocab or {}
-    return vocab.get("na_pagina") or [vocab.get("palavra") or card.front]
+    palavra = vocab.get("palavra") or card.front
+    # Filtra também o que já foi salvo antes da regra (ver forma_plausivel).
+    return [f for f in vocab.get("na_pagina") or [] if forma_plausivel(f, palavra)] or [palavra]
 
 
 def _resumo_pagina(deck: Deck, linhas) -> PaginaResumo | None:

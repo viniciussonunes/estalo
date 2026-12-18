@@ -912,11 +912,15 @@ function marcarPalavras(paragrafo, formas, tocada, aoTocarDeck, aoTocarLivre) {
     if (!p) return soltas(parte, i);
     const classe = p.estado === "aprendida" ? "sabida" : "falta";
     const ativa = !tocada?.livre && tocada?.palavra === p.palavra;
+    const tocar = () => { if (!ativa) falar(parte); aoTocarDeck(ativa ? null : p.palavra); };
     return (
-      <button key={i} type="button" className={`vc-pg-palavra ${classe}${ativa ? " tocada" : ""}`}
-        onClick={() => { if (!ativa) falar(parte); aoTocarDeck(ativa ? null : p.palavra); }}>
+      // span e não <button>: o navegador desenha botão como bloco, e uma
+      // expressão que quebra de linha saía do fluxo do texto.
+      <span key={i} role="button" tabIndex={0} className={`vc-pg-palavra ${classe}${ativa ? " tocada" : ""}`}
+        onClick={tocar}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); tocar(); } }}>
         {parte}
-      </button>
+      </span>
     );
   });
 }
