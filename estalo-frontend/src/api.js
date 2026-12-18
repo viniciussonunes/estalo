@@ -352,8 +352,8 @@ export const api = {
     request("/vocabulario/pagina", { method: "POST", body: { texto } }),
   leituraPagina: (deckId) => request(`/vocabulario/decks/${deckId}/leitura`),
   // Palavra da página que a IA deixou de fora e a pessoa tocou na leitura.
-  explicarPalavra: (deckId, palavra) =>
-    request(`/vocabulario/decks/${deckId}/explicar`, { method: "POST", body: { palavra } }),
+  explicarPalavra: (deckId, palavra, frase = null) =>
+    request(`/vocabulario/decks/${deckId}/explicar`, { method: "POST", body: frase ? { palavra, frase } : { palavra } }),
   adicionarPalavras: (deckId, itens) =>
     request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),
   proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),

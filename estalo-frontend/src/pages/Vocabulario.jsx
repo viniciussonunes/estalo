@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, token } from "../api.js";
 import { enfileirar, sincronizar } from "../outbox.js";
 import useOnline from "../hooks/useOnline.js";
@@ -93,6 +93,69 @@ function ComoSeFala({ fala }) {
   );
 }
 
+// ─── Toque na frase da revisão ─────────────────────────────────────────────
+// Toda palavra da frase do card é tocável, menos a estudada (em negrito):
+// tocá-la entregaria a resposta antes de a pessoa tentar lembrar. A
+// tradução abre num balão em cima da própria palavra, pra não tirar o
+// olho da frase (escolha do usuário sobre o protótipo, 2026-12-18).
+
+function FraseTocavel({ texto, tocada, aoTocar }) {
+  return String(texto || "").split(/\*\*(.+?)\*\*/).map((parte, i) => {
+    if (i % 2) return <b key={i}>{parte}</b>;
+    return parte.split(/([A-Za-z]+(?:['’][A-Za-z]+)*)/).map((p, j) => (j % 2 === 0 ? p : (
+      <span key={`${i}-${j}`} role="button" tabIndex={0}
+        className={`vc-pg-livre${tocada?.texto.toLowerCase() === p.toLowerCase() ? " tocada" : ""}`}
+        onClick={(e) => aoTocar(p, e.currentTarget)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); aoTocar(p, e.currentTarget); } }}>
+        {p}
+      </span>
+    )));
+  });
+}
+
+function BalaoPalavra({ tocada, alvo, caixa, aoFechar, aoAdicionar }) {
+  const ref = useRef(null);
+  const [pos, setPos] = useState(null);
+  useLayoutEffect(() => {
+    if (!alvo || !caixa || !ref.current) return;
+    const pai = caixa.getBoundingClientRect();
+    const w = alvo.getBoundingClientRect();
+    const largura = ref.current.offsetWidth;
+    const centro = w.left + w.width / 2 - pai.left;
+    const esquerda = Math.min(Math.max(centro - largura / 2, 4), pai.width - largura - 4);
+    setPos({ left: esquerda, bottom: pai.bottom - w.top + 10, seta: centro - esquerda });
+  }, [alvo, caixa, tocada]);
+  // Tocar fora fecha (e libera as linhas que o balão cobre).
+  useEffect(() => {
+    function fora(e) {
+      if (ref.current?.contains(e.target) || e.target.closest?.(".vc-pg-livre")) return;
+      aoFechar();
+    }
+    document.addEventListener("pointerdown", fora);
+    return () => document.removeEventListener("pointerdown", fora);
+  }, [aoFechar]);
+  const nome = tocada.item?.palavra || tocada.texto;
+  return (
+    <div ref={ref} className="vc-balao" role="dialog" aria-label={nome}
+      style={pos ? { left: pos.left, bottom: pos.bottom, "--seta": `${pos.seta}px` } : { visibility: "hidden" }}>
+      <div className="vc-balao-topo">
+        <b lang="en">{nome}</b>
+        {tocada.item?.fala && <span className="vc-item-fala">{tocada.item.fala}</span>}
+        <button type="button" className="botao-texto vc-balao-fechar" onClick={aoFechar} aria-label="Fechar">✕</button>
+      </div>
+      {tocada.erro ? <p className="erro vc-balao-erro">{tocada.erro}</p>
+        : <p className="vc-balao-trad">{tocada.item ? tocada.item.traducao : "Traduzindo…"}</p>}
+      {tocada.adicionada ? (
+        <p className="vc-balao-ok">✓ No deck: entra na próxima revisão.</p>
+      ) : tocada.item && (
+        <button type="button" className="vc-balao-add" onClick={aoAdicionar} disabled={tocada.adicionando}>
+          {tocada.adicionando ? "Adicionando…" : "+ Não sei esta · adicionar"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ─── Revisão ───────────────────────────────────────────────────────────────
 
 export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerPagina }) {
@@ -104,6 +167,11 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   const [explicacao, setExplicacao] = useState("");
   const [explicando, setExplicando] = useState(false);
   const online = useOnline();
+  // Palavra tocada na frase: { texto, item?, erro?, adicionando?, adicionada? }.
+  const [tocada, setTocada] = useState(null);
+  const [alvo, setAlvo] = useState(null);
+  const frenteRef = useRef(null);
+  const fecharBalao = useCallback(() => setTocada(null), []);
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -112,6 +180,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       setDados(await api.proximaPalavra(deck.id));
       setVirado(false);
       setExplicacao("");
+      setTocada(null);
     } catch (err) {
       setErro(err.message);
     } finally {
@@ -146,6 +215,34 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
     }
   }
 
+  async function tocarNaFrase(texto, el) {
+    if (tocada?.texto.toLowerCase() === texto.toLowerCase()) { setTocada(null); return; }
+    setAlvo(el);
+    const pronto = explicadaGuardada(deck.id, texto);
+    if (pronto) { setTocada({ texto, item: pronto }); return; }
+    if (!online) { setTocada({ texto, erro: "Sem internet: a tradução precisa da IA." }); return; }
+    setTocada({ texto });
+    try {
+      const item = await api.explicarPalavra(deck.id, texto, semNegrito(card.frase.en));
+      guardarExplicada(deck.id, texto, item);
+      setTocada((t) => (t?.texto === texto ? { ...t, item } : t));
+    } catch (err) {
+      setTocada((t) => (t?.texto === texto ? { ...t, erro: err.message } : t));
+    }
+  }
+
+  async function adicionarTocada() {
+    const atual = tocada;
+    setTocada({ ...atual, adicionando: true });
+    try {
+      await api.adicionarPalavras(deck.id, [atual.item]);
+      esquecerExplicada(deck.id, atual.texto);
+      setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, adicionada: true } : t));
+    } catch (err) {
+      setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, erro: err.message } : t));
+    }
+  }
+
   async function explicar() {
     setExplicando(true);
     try {
@@ -165,7 +262,8 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   refMostrar.current = mostrar;
   useEffect(() => {
     function onKey(e) {
-      if (e.target.closest?.("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Escape") { setTocada(null); return; }
+      if (e.target.closest?.("input, textarea, select, .vc-pg-livre, .vc-balao") || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === " " || e.key === "Enter") {
         if (!virado) { e.preventDefault(); refMostrar.current(); }
       } else if (["1", "2", "3", "4"].includes(e.key) && virado) {
@@ -250,7 +348,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       <main className="conteudo estudo-centro">
         {erro && <p className="erro">{erro}</p>}
         <div className="cartao-estudo vc-cartao">
-          <div className="vc-frente">
+          <div className="vc-frente" ref={frenteRef}>
             <span className="cartao-lado-label">
               {card.nova ? "Palavra nova · " : ""}Inglês → Português
             </span>
@@ -263,11 +361,16 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
             {card.do_livro && (
               <p className="vc-origem">📖 {dados.pagina?.livro ? `${dados.pagina.livro} · ` : ""}{deck.title}</p>
             )}
-            <p className="vc-frase" lang="en">“{comNegrito(card.frase.en)}”</p>
+            <p className="vc-frase" lang="en">“<FraseTocavel texto={card.frase.en} tocada={tocada} aoTocar={tocarNaFrase} />”</p>
             {temVoz && (
               <button type="button" className="botao-texto vc-ouvir-frase" onClick={() => falar(semNegrito(card.frase.en))}>
                 Ouvir a frase
               </button>
+            )}
+            <p className="vc-toque-dica">Travou em alguma palavra da frase? Toque nela.</p>
+            {tocada && (
+              <BalaoPalavra tocada={tocada} alvo={alvo} caixa={frenteRef.current}
+                aoFechar={fecharBalao} aoAdicionar={adicionarTocada} />
             )}
           </div>
 
@@ -517,13 +620,15 @@ function contarPalavras(texto) {
 // "organi-\nzation". Junta só quando depois do hífen vem espaço/quebra E
 // letra minúscula ("trade-off" fica). "pre- and post-" também fica.
 const NAO_JUNTAR = new Set(["and", "or", "nor", "to", "as", "vs"]);
-const QUEBRA_PDF = /([A-Za-z]{2,})-(?:[ \t]+|[ \t]*\r?\n[ \t]*)([a-z]+)/g;
+// Hífen comum, tipográfico (U+2010/2011) ou invisível (U+00AD), seguido de
+// qualquer espaço (o PDF manda NBSP). Mesma regra do servidor.
+const QUEBRA_PDF = /([A-Za-z]{2,})(?:[-\u2010\u2011]\s+|\u00ad\s*)([a-z]+)/g;
 
 export function arrumarTextoDoPdf(texto) {
   const juntadas = [];
   const arrumado = texto.replace(QUEBRA_PDF, (tudo, antes, depois) => {
     if (NAO_JUNTAR.has(depois)) return tudo;
-    juntadas.push([`${antes}- ${depois}`, antes + depois]);
+    juntadas.push([`${antes}- ${depois}`, antes + depois]);   // mostrado sempre com "- "
     return antes + depois;
   });
   return { texto: arrumado, juntadas };

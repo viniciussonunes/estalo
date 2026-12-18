@@ -4044,3 +4044,21 @@ kbd {
   .vc-pg-ler-titulo b { font-size: 1.6rem; }
   .vc-pg-dp-estado { display: none; }
 }
+/* Revisão de vocabulário: toque na frase do card abre um balão em cima da
+   palavra (o olho não sai da frase). */
+.vc-frente { position: relative; }
+.vc-toque-dica { margin: .6rem 0 0; font-size: .82rem; color: var(--tinta-suave); }
+.vc-balao { position: absolute; z-index: 5; width: max-content; max-width: min(300px, 100%); text-align: left;
+  padding: .55rem .7rem .6rem; border-radius: 12px; background: var(--superficie); border: 1px solid var(--violeta);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.vc-balao::after { content: ""; position: absolute; top: 100%; left: var(--seta); transform: translateX(-50%);
+  border: 7px solid transparent; border-top-color: var(--violeta); }
+.vc-balao-topo { display: flex; align-items: baseline; gap: .45rem; }
+.vc-balao-topo b { font-size: .98rem; }
+.vc-balao-fechar { margin-left: auto; padding: 0 0 0 .6rem; font-size: .85rem; }
+.vc-balao-trad { margin: .1rem 0 0; font-size: .95rem; color: var(--tinta); }
+.vc-balao-erro { margin: .2rem 0 0; font-size: .85rem; }
+.vc-balao-add { margin-top: .45rem; background: none; border: 0; padding: 0; color: var(--violeta); font-weight: 600; font-size: .85rem; cursor: pointer; }
+.vc-balao-add:disabled { opacity: .6; cursor: default; }
+.vc-balao-ok { margin: .45rem 0 0; font-size: .82rem; color: #17803d; }
+.tema-escuro .vc-balao-ok { color: #4ade80; }

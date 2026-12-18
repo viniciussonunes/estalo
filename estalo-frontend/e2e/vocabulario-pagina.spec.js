@@ -341,3 +341,48 @@ test("ler a página: palavra já explicada não chama a IA de novo, nem depois d
   await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
   await page.context().setOffline(false);
 });
+
+test("revisão: tocar numa palavra da frase abre o balão em cima dela e adiciona", async ({ page }) => {
+  const ref = await abrir(page);
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "Revisar palavras" }).click();
+  await expect(page.locator(".vc-toque-dica")).toBeVisible();
+  // A palavra estudada não é tocável (entregaria a resposta).
+  await expect(page.locator(".vc-frase .vc-pg-livre", { hasText: /^stale$/ })).toHaveCount(0);
+
+  const palavra = page.locator(".vc-frase .vc-pg-livre", { hasText: /^pitfall$/ });
+  await palavra.click();
+  const balao = page.getByRole("dialog", { name: "pitfall" });
+  await expect(balao).toContainText("armadilha");
+  expect(ref.explicar).toEqual([{ palavra: "pitfall", frase: "The first pitfall is stale data." }]);
+  // O balão fica logo acima da palavra.
+  const b = await balao.boundingBox();
+  const w = await palavra.boundingBox();
+  expect(b.y + b.height).toBeLessThanOrEqual(w.y);
+  expect(w.y - (b.y + b.height)).toBeLessThan(20);
+
+  await balao.getByRole("button", { name: "+ Não sei esta · adicionar" }).click();
+  await expect(balao).toContainText("No deck");
+  expect(ref.adicionadas.map((i) => i.palavra)).toEqual(["pitfall"]);
+
+  // Tocar fora fecha; o card segue normal (espaço mostra, botões visíveis).
+  await page.locator(".vc-palavra").click();
+  await expect(balao).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await page.locator(".vc-frase .vc-pg-livre", { hasText: /^first$/ }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Fácil/ })).toBeInViewport();
+});
+
+test("revisão: IA fora do ar no toque avisa no balão e não trava o card", async ({ page }) => {
+  await abrir(page, { explicar: "erro" });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "Revisar palavras" }).click();
+  await page.locator(".vc-frase .vc-pg-livre", { hasText: /^pitfall$/ }).click();
+  await expect(page.locator(".vc-balao")).toContainText("A IA está indisponível agora.");
+  await expect(page.locator(".vc-balao-add")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".vc-balao")).toHaveCount(0);
+  await page.getByRole("button", { name: "Mostrar resposta" }).click();
+  await expect(page.getByRole("button", { name: /Bom/ })).toBeVisible();
+});
