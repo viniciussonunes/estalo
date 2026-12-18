@@ -360,3 +360,63 @@ def test_ia_explica_a_vizinha_pergunta_de_novo_e_depois_desiste(client, auth, ia
     monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: json.dumps(respostas[0]))
     r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth, json={"palavra": "pitfall"})
     assert r.status_code == 503
+
+
+@pytest.mark.parametrize("bruto", [
+    "the organi-\u00a0zation of",      # NBSP depois do hífen
+    "the organi\u2010 zation of",      # hífen tipográfico
+    "the organi\u00adzation of",       # hífen invisível, sem espaço
+    "the organi\u00ad zation of",
+])
+def test_arrumar_texto_do_pdf_aceita_as_variantes_de_hifen_e_espaco(bruto):
+    assert servico.arrumar_texto_do_pdf(bruto) == "the organization of"
+
+
+@pytest.mark.parametrize("frase, esperado", [
+    ("a main appli-cation and", "a main application and"),
+    ("a one-month lead time", "a one-month lead time"),       # composto de verdade
+    ("a re-deploy here", "a re-deploy here"),                  # "redeploy" não está na página
+])
+def test_juntar_hifen_pela_pagina(frase, esperado):
+    pagina = "There is a main application and a one-month lead time. Also a one-month plan."
+    assert servico.juntar_hifen_pela_pagina(frase, pagina) == esperado
+
+
+def test_revisao_mostra_a_frase_do_livro_sem_o_hifen_do_pdf(client, auth, ia, db_session):
+    deck = _deck_com_pagina(client, auth, ia)
+    # Card salvo com a quebra do PDF copiada pela IA, sem espaço.
+    card = db_session.query(Card).filter(Card.deck_id == deck["id"]).order_by(Card.id).first()
+    trecho = {**card.vocab["trecho"], "en": card.vocab["trecho"]["en"].replace("database", "data-base")}
+    card.vocab = {**card.vocab, "trecho": trecho, "frases": [trecho, *card.vocab["frases"][1:]]}
+    db_session.commit()
+    mostrado = client.get(f"/vocabulario/decks/{deck['id']}/proximo", headers=auth).json()["card"]
+    assert "the database" in mostrado["frase"]["en"] and mostrado["do_livro"] is True
+
+
+def test_tocar_na_frase_da_revisao_usa_a_frase(client, auth, ia, monkeypatch, ia_tocada):
+    deck = _deck_com_pagina(client, auth, ia)
+    pedidos, resposta, falsa = ia_tocada
+    resposta["valor"] = _item_pagina("tightly coupled", ["tightly coupled"], "A tightly coupled worker.")
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    frase = "A tightly coupled worker that **collaborates**."
+    r = client.post(f"/vocabulario/decks/{deck['id']}/explicar", headers=auth,
+                    json={"palavra": "coupled", "frase": frase})
+    assert r.status_code == 200, r.text
+    assert pedidos[0]["prompt"] == {"tocou": "coupled", "trecho_da_pagina": "A tightly coupled worker that collaborates."}
+    assert r.json()["palavra"] == "tightly coupled"
+    assert "sentido técnico" in pedidos[0]["instrucao"]
+
+
+def test_tocar_em_deck_sem_livro_funciona_com_a_frase_e_nao_vira_trecho(client, auth, monkeypatch, ia_tocada):
+    comum = _criar(client, auth, palavras=("deadline",))
+    pedidos, resposta, falsa = ia_tocada
+    resposta["valor"] = _item_pagina("tight", ["tight"], "The deadline is **tight**.")
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    r = client.post(f"/vocabulario/decks/{comum['id']}/explicar", headers=auth,
+                    json={"palavra": "tight", "frase": "The **deadline** is tight."})
+    assert r.status_code == 200, r.text
+    assert r.json()["trecho"] is None
+    # Palavra fora da frase: nem chama a IA.
+    monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: pytest.fail("não devia chamar a IA"))
+    assert client.post(f"/vocabulario/decks/{comum['id']}/explicar", headers=auth,
+                       json={"palavra": "kubernetes", "frase": "The deadline is tight."}).status_code == 422

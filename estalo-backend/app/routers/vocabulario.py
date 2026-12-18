@@ -27,7 +27,7 @@ from app.services.ai import IAError
 from app.services.vocabulario import (
     MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
     aprendida, arrumar_texto_do_pdf, contar_palavras, em_aprendizado, explicar_palavra_tocada,
-    gerar_vocabulario,
+    gerar_vocabulario, juntar_hifen_pela_pagina,
     limpar_palavras,
     pct_conhecido, prever,
 )
@@ -359,6 +359,9 @@ def proximo(
         .scalar()
     ) or 0
     frase = frases[vezes % len(frases)]
+    do_livro = bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en")
+    if deck.pagina_palavras is not None:
+        frase = {**frase, "en": juntar_hifen_pela_pagina(frase["en"], arrumar_texto_do_pdf(deck.pagina_texto))}
 
     return Proximo(
         concluido=False,
@@ -372,7 +375,7 @@ def proximo(
             alerta=vocab.get("alerta"),
             combina=vocab.get("combina") or [],
             nova=review is None,
-            do_livro=bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en"),
+            do_livro=do_livro,
         ),
         previsao={str(k): v for k, v in prever(review.fsrs if review else None, agora).items()},
         contadores=contadores,
@@ -453,6 +456,10 @@ def leitura(
 
 class TocadaPedido(BaseModel):
     palavra: str = Field(min_length=1, max_length=MAX_TOCADA)
+    # A frase do card na revisão. Com ela, é a frase (e não a página) que
+    # dá o sentido -- e o deck de palavras digitadas, que não tem página,
+    # também ganha o toque.
+    frase: str | None = Field(None, max_length=400)
 
 
 @router.post("/decks/{deck_id}/explicar", response_model=ItemVocab)
@@ -466,13 +473,19 @@ def explicar(
     tocou na leitura. Não grava nada: se ela quiser, o app manda o item pro
     POST /decks/{id}/palavras de sempre."""
     deck = _deck_vocab(deck_id, user_id, db)
-    if deck.pagina_palavras is None:
+    frase = " ".join((pedido.frase or "").replace("**", "").split())
+    if deck.pagina_palavras is None and not frase:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Este deck não tem página de livro")
+    texto = frase or arrumar_texto_do_pdf(deck.pagina_texto)
     palavra = " ".join(pedido.palavra.split())
     try:
-        item = explicar_palavra_tocada(arrumar_texto_do_pdf(deck.pagina_texto), palavra, user_id, db)
+        item = explicar_palavra_tocada(texto, palavra, user_id, db)
     except IAError as e:
         raise erro_http_de_ia(e, "explicar_palavra")
     if item is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Essa palavra não está na página")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Essa palavra não está no texto")
+    if deck.pagina_palavras is None:
+        # Sem livro, a frase vira só o primeiro exemplo: marcada como
+        # trecho, a revisão mostraria "📖" de um livro que não existe.
+        item["trecho"] = None
     return item

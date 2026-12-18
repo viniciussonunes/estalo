@@ -254,14 +254,37 @@ _PALAVRA_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
 # Texto copiado de PDF vem com a hifenização da quebra de linha
 # ("organi- zation"). Mesma regra do app ao colar (arrumarTextoDoPdf);
 # aqui ela também conserta páginas salvas antes dessa limpeza existir.
+# O "hífen" pode ser o comum, o tipográfico (U+2010/2011) ou o invisível
+# (U+00AD), e o "espaço" qualquer espaço Unicode (o PDF manda NBSP) --
+# visto em 2026-12-18: a primeira versão só pegava "-" + espaço comum e
+# "organi- zation" continuou partido na tela.
 _NAO_JUNTAR = {"and", "or", "nor", "to", "as", "vs"}
-_QUEBRA_PDF = re.compile(r"([A-Za-z]{2,})-(?:[ \t]+|[ \t]*\r?\n[ \t]*)([a-z]+)")
+_QUEBRA_PDF = re.compile(r"([A-Za-z]{2,})(?:[-\u2010\u2011]\s+|\u00ad\s*)([a-z]+)")
 
 
 def arrumar_texto_do_pdf(texto: str) -> str:
     def juntar(m: re.Match) -> str:
         return m.group(0) if m.group(2) in _NAO_JUNTAR else m.group(1) + m.group(2)
     return _QUEBRA_PDF.sub(juntar, texto or "")
+
+
+_HIFEN_SEM_ESPACO = re.compile(r"\b([A-Za-z]{2,})-([a-z]{2,})\b")
+
+
+def juntar_hifen_pela_pagina(frase: str, pagina: str) -> str:
+    """A IA às vezes copia a quebra do PDF sem o espaço ("appli-cation").
+    Sem espaço não dá pra separar de um composto de verdade ("one-month")
+    olhando só a frase -- então quem decide é a página: junta só se a
+    palavra inteira aparece nela e a hifenizada não."""
+    palavras = {p.lower() for p in _PALAVRA_RE.findall(pagina or "")}
+    hifenizadas = {h.lower() for h in re.findall(r"[A-Za-z]+-[A-Za-z]+", pagina or "")}
+
+    def juntar(m: re.Match) -> str:
+        inteira = m.group(1) + m.group(2)
+        if inteira.lower() in palavras and m.group(0).lower() not in hifenizadas:
+            return inteira
+        return m.group(0)
+    return _HIFEN_SEM_ESPACO.sub(juntar, frase or "")
 
 
 def contar_palavras(texto: str) -> int:
@@ -390,7 +413,8 @@ def analisar_pagina(texto: str, conhecidas: list[str], user_id: int, db: Session
 
 _INSTRUCAO_TOCADA = """Você é professor de inglês para brasileiros de nível intermediário (B1-B2) que leem livros de tecnologia.
 O aluno está lendo o trecho recebido em "trecho_da_pagina" e tocou numa palavra que não entendeu ("tocou").
-Explique essa palavra NO SENTIDO EM QUE APARECE no trecho. Se ela fizer parte de uma expressão fixa ou phrasal verb ali (ex: tocou "rather" em "rather than"), explique a expressão inteira.
+Explique essa palavra NO SENTIDO EM QUE APARECE no trecho. Se ela fizer parte de uma expressão fixa, termo composto ou phrasal verb ali (ex: tocou "rather" em "rather than", tocou "coupled" em "tightly coupled"), explique a expressão inteira e devolva a expressão inteira em "palavra".
+O texto é de tecnologia: quando a palavra tem um sentido técnico, use ele (ex: "worker" = processo que executa tarefas em segundo plano, não "trabalhador"; "deploy" = implantação).
 Devolva a palavra na forma de dicionário (verbo no infinitivo, substantivo no singular).
 Responda SOMENTE com UM objeto JSON com:
 """ + _CAMPOS_PAGINA
