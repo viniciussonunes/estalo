@@ -23,12 +23,13 @@ from app.models.review_history import ReviewHistory
 from app.routers.decks import _validar_pasta
 from app.routers.study import _agora_utc, _data_no_fuso
 from app.schemas.deck import DeckOut
+from app.services import dicionario
 from app.services.ai import IAError
 from app.services.vocabulario import (
     MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
     aprendida, arrumar_texto_do_pdf, contar_palavras, em_aprendizado, explicar_palavra_tocada,
     gerar_vocabulario, juntar_hifen_pela_pagina,
-    limpar_palavras,
+    limpar_palavras, paragrafo_com,
     pct_conhecido, prever,
 )
 
@@ -57,6 +58,15 @@ class ItemVocab(BaseModel):
     # também é frases[0]) e as formas exatas em que a palavra aparece nela.
     trecho: Frase | None = None
     na_pagina: list[str] = Field(default_factory=list, max_length=10)
+    # Veio do dicionário global: a frase do texto (en, palavra em **) ainda
+    # sem tradução. O POST /palavras traduz na hora de salvar.
+    trecho_pendente: str | None = Field(None, max_length=400)
+
+
+class ItemTocado(ItemVocab):
+    # "dicionario" | "ia" | "contexto" (muda de sentido, foi à IA com a
+    # frase) | "outro_sentido" (a pessoa pediu outro sentido).
+    origem: str = "ia"
 
 
 class GerarPedido(BaseModel):
@@ -254,7 +264,7 @@ def _salvar_palavras(deck: Deck, itens: list[ItemVocab], ja_tem: set[str], db: S
             back=item.traducao.strip(),
             source="ai",
             deck_id=deck.id,
-            vocab=item.model_dump(),
+            vocab=item.model_dump(exclude={"trecho_pendente"}),
             content_hash=calcular_content_hash(item.palavra, item.traducao),
         ))
         novas += 1
@@ -270,9 +280,32 @@ def adicionar_palavras(
 ):
     deck = _deck_vocab(deck_id, user_id, db)
     ja_tem = {f.lower() for (f,) in db.query(Card.front).filter(Card.deck_id == deck.id)}
-    adicionadas = _salvar_palavras(deck, pedido.itens, ja_tem, db)
+    itens = _traduzir_pendentes(deck, pedido.itens, ja_tem, user_id, db)
+    adicionadas = _salvar_palavras(deck, itens, ja_tem, db)
     db.commit()
     return AdicionarResposta(adicionadas=adicionadas, repetidas=len(pedido.itens) - adicionadas)
+
+
+def _traduzir_pendentes(deck: Deck, itens: list[ItemVocab], ja_tem: set[str], user_id: int,
+                        db: Session) -> list[ItemVocab]:
+    """Palavra que veio do dicionário chega com a frase do texto sem
+    tradução: traduz agora, numa chamada só. Se a IA falhar, salva sem a
+    frase do livro (as frases de exemplo continuam) -- adicionar não falha."""
+    pendentes = [i for i in itens if i.trecho_pendente and i.palavra.strip().lower() not in ja_tem]
+    if not pendentes:
+        return itens
+    try:
+        traducoes = dicionario.traduzir_trechos([i.trecho_pendente for i in pendentes], user_id, db)
+    except IAError as e:
+        print(f"[dicionario] trecho sem tradução, salvo sem ele: {e!r}")
+        return itens
+    for item, pt in zip(pendentes, traducoes):
+        frase = Frase(en=item.trecho_pendente[:300], pt=pt)
+        item.frases = [frase, *item.frases][:5]
+        # Sem livro, a frase é só o primeiro exemplo (ver explicar).
+        item.trecho = frase if deck.pagina_palavras is not None else None
+        item.trecho_pendente = None
+    return itens
 
 
 def _desde(iso: str | None) -> datetime | None:
@@ -460,30 +493,50 @@ class TocadaPedido(BaseModel):
     # dá o sentido -- e o deck de palavras digitadas, que não tem página,
     # também ganha o toque.
     frase: str | None = Field(None, max_length=400)
+    # "Não é esse sentido aqui": pula o dicionário e marca a palavra como
+    # dependente de contexto pra todo mundo.
+    outro_sentido: bool = False
 
 
-@router.post("/decks/{deck_id}/explicar", response_model=ItemVocab)
+@router.post("/decks/{deck_id}/explicar", response_model=ItemTocado)
 def explicar(
     deck_id: int,
     pedido: TocadaPedido,
     db: Session = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    """Explica uma palavra da página que a IA deixou de fora e a pessoa
-    tocou na leitura. Não grava nada: se ela quiser, o app manda o item pro
-    POST /decks/{id}/palavras de sempre."""
+    """Explica uma palavra que a pessoa tocou na leitura ou na revisão.
+    Primeiro o dicionário global (services/dicionario.py), senão a IA -- e
+    a resposta da IA vai pro dicionário. Não grava nada no deck: se ela
+    quiser, o app manda o item pro POST /decks/{id}/palavras de sempre."""
     deck = _deck_vocab(deck_id, user_id, db)
     frase = " ".join((pedido.frase or "").replace("**", "").split())
     if deck.pagina_palavras is None and not frase:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Este deck não tem página de livro")
     texto = frase or arrumar_texto_do_pdf(deck.pagina_texto)
     palavra = " ".join(pedido.palavra.split())
+    paragrafo = paragrafo_com(texto, palavra)
+    if paragrafo is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Essa palavra não está no texto")
+    ja_muda = False
+    if pedido.outro_sentido:
+        dicionario.marcar_outro_sentido(db, paragrafo, palavra)
+    else:
+        linha, ja_muda = dicionario.buscar(db, paragrafo, palavra)
+        if linha is not None:
+            return dicionario.item_de(linha, paragrafo, palavra)
     try:
         item = explicar_palavra_tocada(texto, palavra, user_id, db)
     except IAError as e:
+        db.commit()   # o "outro sentido" já marcado vale mesmo se a IA falhar
         raise erro_http_de_ia(e, "explicar_palavra")
     if item is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Essa palavra não está no texto")
+    contexto = (item.pop("depende_contexto", True) or pedido.outro_sentido or ja_muda
+                or dicionario.sempre_contexto([item["palavra"], palavra]))
+    dicionario.guardar(db, item, contexto, palavra, paragrafo)
+    db.commit()
+    item["origem"] = "outro_sentido" if pedido.outro_sentido else ("contexto" if contexto else "ia")
     if deck.pagina_palavras is None:
         # Sem livro, a frase vira só o primeiro exemplo: marcada como
         # trecho, a revisão mostraria "📖" de um livro que não existe.

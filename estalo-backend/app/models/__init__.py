@@ -5,6 +5,7 @@ quando for criar as tabelas.
 from app.models.card import Card
 from app.models.deck import Deck
 from app.models.deck_audio import DeckAudio
+from app.models.dicionario_palavra import DicionarioPalavra
 from app.models.explanation_cache import ExplanationCache
 from app.models.explanation_log import ExplanationLog
 from app.models.folder import Folder
@@ -18,6 +19,7 @@ from app.models.user import User
 from app.models.user_quota import UserQuota
 
 __all__ = [
+    "DicionarioPalavra",
     "User", "Folder", "Deck", "Card", "Review", "ReviewHistory",
     "StudySession", "ImportStagingCard", "UserQuota",
     "ExplanationCache", "ExplanationLog", "DeckAudio", "GravacaoAudio",

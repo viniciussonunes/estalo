@@ -117,7 +117,33 @@ function FraseTocavel({ texto, tocada, aoTocar }) {
   });
 }
 
-function BalaoPalavra({ tocada, alvo, caixa, aoFechar, aoAdicionar }) {
+// De onde veio a explicação (ver services/dicionario.py no backend). O
+// selo só aparece quando houve espera, pra explicá-la; a resposta do
+// dicionário vem sem selo (escolha do usuário sobre o protótipo).
+const SELO_ORIGEM = {
+  ia: "Traduzido pela IA",
+  contexto: "Traduzido para esta frase",
+  outro_sentido: "Sentido desta frase",
+};
+
+function SeloOrigem({ item }) {
+  const texto = item && SELO_ORIGEM[item.origem];
+  return texto ? <span className={`vc-selo-origem${item.origem === "ia" ? "" : " contexto"}`}>{texto}</span> : null;
+}
+
+function OutroSentido({ tocada, aoPedir }) {
+  if (tocada.item?.origem !== "dicionario" || tocada.adicionada) return null;
+  return (
+    <button type="button" className="vc-outro-sentido" onClick={aoPedir} disabled={tocada.adicionando}>
+      Não é esse sentido aqui
+    </button>
+  );
+}
+
+// Adicionar o que veio do dicionário traduz a frase do livro na hora.
+const textoAdicionando = (item) => (item?.trecho_pendente ? "Traduzindo a frase do livro…" : "Adicionando…");
+
+function BalaoPalavra({ tocada, alvo, caixa, aoFechar, aoAdicionar, aoOutroSentido }) {
   const ref = useRef(null);
   const [pos, setPos] = useState(null);
   useLayoutEffect(() => {
@@ -149,13 +175,15 @@ function BalaoPalavra({ tocada, alvo, caixa, aoFechar, aoAdicionar }) {
       </div>
       {tocada.erro ? <p className="erro vc-balao-erro">{tocada.erro}</p>
         : <p className="vc-balao-trad">{tocada.item ? tocada.item.traducao : "Traduzindo…"}</p>}
+      <SeloOrigem item={tocada.item} />
       {tocada.adicionada ? (
         <p className="vc-balao-ok">✓ No deck: entra na próxima revisão.</p>
       ) : tocada.item && (
         <button type="button" className="vc-balao-add" onClick={aoAdicionar} disabled={tocada.adicionando}>
-          {tocada.adicionando ? "Adicionando…" : "+ Não sei esta · adicionar"}
+          {tocada.adicionando ? textoAdicionando(tocada.item) : "+ Não sei esta · adicionar"}
         </button>
       )}
+      <OutroSentido tocada={tocada} aoPedir={aoOutroSentido} />
     </div>
   );
 }
@@ -232,6 +260,18 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
     setTocada({ texto });
     try {
       const item = await api.explicarPalavra(deck.id, texto, semNegrito(card.frase.en));
+      guardarExplicada(deck.id, texto, item);
+      setTocada((t) => (t?.texto === texto ? { ...t, item } : t));
+    } catch (err) {
+      setTocada((t) => (t?.texto === texto ? { ...t, erro: err.message } : t));
+    }
+  }
+
+  async function outroSentidoTocada() {
+    const texto = tocada.texto;
+    setTocada({ texto });
+    try {
+      const item = await api.explicarPalavra(deck.id, texto, semNegrito(card.frase.en), true);
       guardarExplicada(deck.id, texto, item);
       setTocada((t) => (t?.texto === texto ? { ...t, item } : t));
     } catch (err) {
@@ -378,7 +418,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
             <p className="vc-toque-dica">Travou em alguma palavra da frase? Toque nela.</p>
             {tocada && (
               <BalaoPalavra tocada={tocada} alvo={alvo} caixa={frenteRef.current}
-                aoFechar={fecharBalao} aoAdicionar={adicionarTocada} />
+                aoFechar={fecharBalao} aoAdicionar={adicionarTocada} aoOutroSentido={outroSentidoTocada} />
             )}
           </div>
 
@@ -1171,6 +1211,18 @@ export function LerPagina({ deck, aoVoltar }) {
     }
   }
 
+  async function outroSentido() {
+    const texto = tocada.texto;
+    setTocada({ livre: true, texto });
+    try {
+      const item = await api.explicarPalavra(deck.id, texto, null, true);
+      guardarExplicada(deck.id, texto, item);
+      setTocada((t) => (t?.livre && t.texto === texto ? { ...t, item } : t));
+    } catch (err) {
+      setTocada((t) => (t?.livre && t.texto === texto ? { ...t, erro: err.message } : t));
+    }
+  }
+
   async function adicionar() {
     const atual = tocada;
     setTocada({ ...atual, adicionando: true, erro: "" });
@@ -1290,6 +1342,7 @@ export function LerPagina({ deck, aoVoltar }) {
               </p>
               {tocada.item ? <p className="vc-pg-dp-trad">{tocada.item.traducao}</p>
                 : !tocada.erro && <p className="vc-pg-dp-trad">Traduzindo…</p>}
+              <SeloOrigem item={tocada.item} />
             </div>
             <button type="button" className="botao-texto vc-pg-dp-fechar" onClick={() => setTocada(null)} aria-label="Fechar">✕</button>
           </div>
@@ -1298,12 +1351,15 @@ export function LerPagina({ deck, aoVoltar }) {
             <p className="vc-pg-dp-ok">✓ Adicionada ao deck. Entra na sua próxima revisão, com esta frase do livro.</p>
           ) : tocada.item && (
             <button type="button" className="botao-principal vc-pg-dp-add" onClick={adicionar} disabled={tocada.adicionando}>
-              {tocada.adicionando ? "Adicionando…" : "Não sei esta · adicionar ao deck"}
+              {tocada.adicionando ? textoAdicionando(tocada.item) : "Não sei esta · adicionar ao deck"}
             </button>
           )}
-          {temVoz && fraseTocada != null && (
-            <button type="button" className="vc-pg-dp-daqui" onClick={ouvirDaqui}>▶ Ouvir desta frase</button>
-          )}
+          <div className="vc-pg-dp-acoes">
+            {temVoz && fraseTocada != null && (
+              <button type="button" className="vc-pg-dp-daqui" onClick={ouvirDaqui}>▶ Ouvir desta frase</button>
+            )}
+            <OutroSentido tocada={tocada} aoPedir={outroSentido} />
+          </div>
         </div>
       )}
     </div>

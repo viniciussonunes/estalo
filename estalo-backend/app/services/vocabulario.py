@@ -422,7 +422,8 @@ Explique essa palavra NO SENTIDO EM QUE APARECE no trecho. Se ela fizer parte de
 O texto é de tecnologia: quando a palavra tem um sentido técnico, use ele (ex: "worker" = processo que executa tarefas em segundo plano, não "trabalhador"; "deploy" = implantação).
 Devolva a palavra na forma de dicionário (verbo no infinitivo, substantivo no singular).
 Responda SOMENTE com UM objeto JSON com:
-""" + _CAMPOS_PAGINA
+""" + _CAMPOS_PAGINA + """
+- "depende_contexto": pense na palavra FORA deste trecho, em outros textos quaisquer (livros, conversas, notícias). Ela tem dois ou mais sentidos comuns bem diferentes em português? Então true (ex: worker = trabalhador ou processo; release = soltar, lançar ou versão; job = emprego ou tarefa; run, issue, branch, table, fix, cache). Só false se a tradução seria a mesma em praticamente qualquer texto (ex: bottleneck, myriad, notice, when). Na dúvida, true."""
 
 MAX_TOCADA = 40
 # Quem tocou está no meio da leitura, esperando: modelo leve (o mesmo do
@@ -487,4 +488,8 @@ def explicar_palavra_tocada(texto: str, tocada: str, user_id: int, db: Session) 
     item = _validar_item_pagina(dado, texto)
     if item is None:
         raise IAError("A IA não devolveu a palavra")
+    # Só pro dicionário global (ver services/dicionario.py); o router tira
+    # antes de responder. Na dúvida, true: palavra mal marcada como de
+    # sentido único seria servida errada a todo mundo.
+    item["depende_contexto"] = dado.get("depende_contexto") is not False
     return item

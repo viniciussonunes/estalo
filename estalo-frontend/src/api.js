@@ -352,8 +352,14 @@ export const api = {
     request("/vocabulario/pagina", { method: "POST", body: { texto } }),
   leituraPagina: (deckId) => request(`/vocabulario/decks/${deckId}/leitura`),
   // Palavra da página que a IA deixou de fora e a pessoa tocou na leitura.
-  explicarPalavra: (deckId, palavra, frase = null) =>
-    request(`/vocabulario/decks/${deckId}/explicar`, { method: "POST", body: frase ? { palavra, frase } : { palavra } }),
+  // Vem do dicionário global quando já foi explicada antes (origem
+  // "dicionario"); outroSentido pula o dicionário e pede à IA o sentido
+  // desta frase.
+  explicarPalavra: (deckId, palavra, frase = null, outroSentido = false) =>
+    request(`/vocabulario/decks/${deckId}/explicar`, {
+      method: "POST",
+      body: { palavra, ...(frase ? { frase } : {}), ...(outroSentido ? { outro_sentido: true } : {}) },
+    }),
   adicionarPalavras: (deckId, itens) =>
     request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),
   proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),

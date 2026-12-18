@@ -44,7 +44,7 @@ function tokenFalso() {
   return `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: "1", exp: 9999999999 })}.assinatura-de-teste`;
 }
 
-async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false, leituraMs = 0 } = {}) {
+async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false, leituraMs = 0, respostaExplicar = null, palavrasMs = 0 } = {}) {
   const ref = { analisar: [], criado: null, respostas: [], explicar: [], adicionadas: [] };
   const cartas = fila ?? [{
     card_id: 1, palavra: "stale", traducao: "desatualizado", fala: "STÉIL", classe: "adjetivo",
@@ -83,9 +83,11 @@ async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoA
     if (p === `/vocabulario/decks/${DECK.id}/explicar`) {
       ref.explicar.push(req.postDataJSON());
       if (explicar === "erro") return json({ detail: "A IA está indisponível agora." }, 503);
+      if (respostaExplicar) return json(respostaExplicar(req.postDataJSON()));
       return json(PITFALL);
     }
     if (p === `/vocabulario/decks/${DECK.id}/palavras`) {
+      if (palavrasMs) await new Promise((r) => setTimeout(r, palavrasMs));
       ref.adicionadas.push(...req.postDataJSON().itens);
       return json({ adicionadas: 1, repetidas: 0 });
     }
@@ -510,4 +512,66 @@ test("explicação guardada sem pronúncia é pedida de novo quando há internet
   await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
   await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("PÍT·fól");
   expect(ref.explicar).toHaveLength(1);
+});
+
+// Dicionário global: a 1ª resposta vem guardada ("dicionario"); pedir outro
+// sentido vai à IA com outro_sentido.
+const DO_DICIONARIO = {
+  ...PITFALL, trecho: null, frases: PITFALL.frases.slice(0, 1), origem: "dicionario",
+  traducao: "cova", trecho_pendente: "The first **pitfall** is stale data.",
+};
+const respostaDicionario = (corpo) => (corpo.outro_sentido ? { ...PITFALL, origem: "outro_sentido" } : DO_DICIONARIO);
+
+test("dicionário: resposta guardada vem sem selo e dá pra pedir o sentido desta frase", async ({ page }) => {
+  const ref = await abrir(page, { respostaExplicar: respostaDicionario });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  const dica = page.getByRole("dialog", { name: "pitfall" });
+  await expect(dica).toContainText("cova");
+  await expect(dica.locator(".vc-selo-origem")).toHaveCount(0);   // selo do dicionário escondido
+
+  await dica.getByRole("button", { name: "Não é esse sentido aqui" }).click();
+  await expect(dica).toContainText("armadilha");
+  await expect(dica.locator(".vc-selo-origem")).toHaveText("Sentido desta frase");
+  await expect(dica.getByRole("button", { name: "Não é esse sentido aqui" })).toHaveCount(0);
+  expect(ref.explicar).toEqual([{ palavra: "pitfall" }, { palavra: "pitfall", outro_sentido: true }]);
+
+  // O sentido novo é o que fica guardado no aparelho.
+  await page.keyboard.press("Escape");
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  await expect(page.getByRole("dialog", { name: "pitfall" })).toContainText("armadilha");
+  expect(ref.explicar).toHaveLength(2);
+});
+
+test("dicionário: adicionar avisa que está traduzindo a frase do livro", async ({ page }) => {
+  const ref = await abrir(page, { respostaExplicar: respostaDicionario, palavrasMs: 800 });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "📖 Ler a página" }).click();
+  await page.locator(".vc-pg-livre", { hasText: "pitfall" }).click();
+  const dica = page.getByRole("dialog", { name: "pitfall" });
+  await dica.getByRole("button", { name: "Não sei esta · adicionar ao deck" }).click();
+  await expect(dica.getByRole("button", { name: "Traduzindo a frase do livro…" })).toBeVisible();
+  await expect(dica).toContainText("Adicionada ao deck");
+  expect(ref.adicionadas[0].trecho_pendente).toBe("The first **pitfall** is stale data.");
+});
+
+test("dicionário: na revisão, palavra que muda de sentido mostra o selo e o balão pede outro sentido", async ({ page }) => {
+  const ref = await abrir(page, {
+    respostaExplicar: (corpo) => (corpo.outro_sentido ? { ...PITFALL, origem: "outro_sentido" }
+      : corpo.palavra === "data" ? { ...PITFALL, palavra: "data", traducao: "dados", origem: "contexto" } : DO_DICIONARIO),
+  });
+  await abrirDeck(page);
+  await page.getByRole("button", { name: "Revisar palavras" }).click();
+  await page.locator(".vc-frase .vc-pg-livre", { hasText: /^data$/ }).click();
+  const balaoData = page.getByRole("dialog", { name: "data" });
+  await expect(balaoData.locator(".vc-selo-origem")).toHaveText("Traduzido para esta frase");
+  await expect(balaoData.getByRole("button", { name: "Não é esse sentido aqui" })).toHaveCount(0);
+
+  await page.locator(".vc-frase .vc-pg-livre", { hasText: /^pitfall$/ }).click();
+  const balao = page.getByRole("dialog", { name: "pitfall" });
+  await expect(balao).toContainText("cova");
+  await balao.getByRole("button", { name: "Não é esse sentido aqui" }).click();
+  await expect(balao).toContainText("armadilha");
+  expect(ref.explicar.at(-1)).toEqual({ palavra: "pitfall", frase: "The first pitfall is stale data.", outro_sentido: true });
 });
