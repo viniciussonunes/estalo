@@ -360,6 +360,13 @@ export const api = {
       method: "POST",
       body: { palavra, ...(frase ? { frase } : {}), ...(outroSentido ? { outro_sentido: true } : {}) },
     }),
+  // Card de escrever: só quando a resposta não bate com a esperada (o app
+  // confere igual/erro de digitação sozinho). Devolve {veredito, explicacao, aceita}.
+  conferirEscrita: (deckId, cardId, frase, resposta) =>
+    request(`/vocabulario/decks/${deckId}/conferir`, {
+      method: "POST",
+      body: { card_id: cardId, frase_en: frase.en, frase_pt: frase.pt, resposta },
+    }),
   adicionarPalavras: (deckId, itens) =>
     request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),
   proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),

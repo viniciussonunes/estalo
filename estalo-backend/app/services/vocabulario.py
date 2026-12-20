@@ -27,6 +27,7 @@ from fsrs import Card as CartaoFSRS
 from fsrs import Rating, Scheduler, State
 from sqlalchemy.orm import Session
 
+from app.services import ai
 from app.services.ai import IAError, _chamar_ia, _limpar_json
 
 # ---------------------------------------------------------------------------
@@ -503,3 +504,83 @@ def explicar_palavra_tocada(texto: str, tocada: str, user_id: int, db: Session) 
     # sentido único seria servida errada a todo mundo.
     item["depende_contexto"] = dado.get("depende_contexto") is not False
     return item
+
+
+# ---------------------------------------------------------------------------
+# Escrever a palavra (fase 2): a pessoa vê a frase em português e a frase
+# em inglês com um buraco no lugar da palavra, e digita o que falta.
+# Resposta igual à esperada nem chega aqui: o app confere sozinho (igual,
+# erro de digitação, forma de dicionário no lugar da flexionada). Só
+# resposta DIFERENTE vem pra IA dizer se é sinônimo, quase ou erro.
+
+# Medido 2026-12-19 com 13 respostas reais: o flash-lite (o do toque) e a
+# OpenAI aceitaram "very coupled" como certo e disseram que eventually é
+# "eventualmente"; o flash acertou quase tudo, em ~1 s sem thinking.
+MODELO_ESCRITA = "gemini-2.5-flash"
+VEREDITOS = ("certo", "quase", "errado")
+
+_INSTRUCAO_ESCRITA = """Você corrige exercícios de inglês de brasileiros de nível intermediário (B1-B2).
+A pessoa viu uma frase em inglês com uma lacuna (___) e a tradução da frase em português, e digitou o que falta.
+Responda SÓ um JSON: {"veredito": "certo" | "quase" | "errado", "explicacao": "...", "aceita": "..."}
+- "certo": a resposta serve na frase com o mesmo sentido. Sinônimo vale só se um professor aceitaria sem ressalva.
+- "quase": sentido parecido mas não igual (really em vez de actually), forma errada (tempo verbal, plural, partícula faltando) ou palavra incompleta.
+- "errado": outro sentido, palavra em português, falso cognato, ou não serve na frase.
+- "explicacao": em português, no máximo 2 frases curtas, falando com a pessoa ("você"). Diga o que a palavra dela significa quando isso explica o erro. Se for certo com outra palavra, diga que serve e qual era a palavra estudada. Não repita a frase inteira.
+- "aceita": só o que vai na lacuna, como fica na frase: a resposta dela (corrigida se "quase"); vazio se "errado"."""
+
+
+def lacuna(frase_en: str, palavra: str = "") -> tuple[str, str, str] | None:
+    """(antes, forma, depois) da frase com UMA palavra marcada em **. None
+    se não der pra fazer o buraco: nenhuma marca, mais de uma, ou uma
+    marca comprida demais (a IA às vezes marca a frase quase toda)."""
+    partes = re.split(r"\*\*(.+?)\*\*", frase_en or "")
+    if len(partes) != 3 or "**" in partes[0] + partes[2]:
+        return None
+    forma = " ".join(partes[1].split())
+    if not forma or (palavra and not forma_plausivel(forma, palavra)):
+        return None
+    return partes[0], forma, partes[2]
+
+
+def normalizar_resposta(texto: str) -> str:
+    texto = str(texto or "").lower().replace("’", "'").replace("‘", "'")
+    texto = re.sub(r"[.,!?;:\"]+", "", texto)
+    return " ".join(texto.split())
+
+
+def conferir_escrita(palavra: str, frase_en: str, frase_pt: str, resposta: str,
+                     user_id: int, db: Session) -> dict:
+    """{"veredito", "explicacao", "aceita"}. ValueError se a frase não tem
+    lacuna; pode lançar IAError."""
+    partes = lacuna(frase_en, palavra)
+    if partes is None:
+        raise ValueError("Esta frase não tem lacuna")
+    antes, forma, depois = partes
+    if normalizar_resposta(resposta) == normalizar_resposta(forma):
+        return {"veredito": "certo", "explicacao": "", "aceita": forma}
+    pedido = (
+        f'Palavra estudada: "{palavra}"\n'
+        f"Frase: {_sem_asteriscos(antes)}___{_sem_asteriscos(depois)}\n"
+        f"Tradução: {_sem_asteriscos(frase_pt)}\n"
+        f'Resposta da pessoa: "{" ".join(str(resposta).split())[:80]}"'
+    )
+    bruto = _chamar_ia(pedido, user_id, db, timeout=20, instrucao_sistema=_INSTRUCAO_ESCRITA,
+                       model=MODELO_ESCRITA, desabilitar_thinking=True)
+    try:
+        dado = json.loads(_limpar_json(bruto))
+    except json.JSONDecodeError as e:
+        raise IAError("A IA não devolveu um JSON válido") from e
+    if isinstance(dado, list) and dado:
+        dado = dado[0]
+    veredito = dado.get("veredito") if isinstance(dado, dict) else None
+    if veredito not in VEREDITOS:
+        raise IAError("A IA não deu um veredito")
+    explicacao = _sem_asteriscos(_texto(dado.get("explicacao"), 300))
+    aceita = "" if veredito == "errado" else _texto(dado.get("aceita"), 80)
+    if veredito == "certo" and ai.provedor_usado.get() == "openai":
+        # A reserva aceita quase tudo como sinônimo (ver MODELO_ESCRITA):
+        # sem a Gemini, um "certo" vira "quase" e a explicação dela, que
+        # comemoraria o acerto, dá lugar a uma neutra.
+        veredito = "quase"
+        explicacao = f"Pode até servir, mas a palavra estudada era “{forma}”."
+    return {"veredito": veredito, "explicacao": explicacao, "aceita": aceita}

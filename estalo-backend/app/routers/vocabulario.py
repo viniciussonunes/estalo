@@ -27,7 +27,8 @@ from app.services import dicionario
 from app.services.ai import IAError
 from app.services.vocabulario import (
     MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
-    aprendida, arrumar_texto_do_pdf, contar_palavras, em_aprendizado, explicar_palavra_tocada,
+    aprendida, arrumar_texto_do_pdf, conferir_escrita, contar_palavras, em_aprendizado,
+    explicar_palavra_tocada, lacuna,
     gerar_vocabulario, juntar_hifen_pela_pagina,
     forma_plausivel, limpar_palavras, paragrafo_com,
     pct_conhecido, prever,
@@ -112,6 +113,24 @@ class CardVocab(BaseModel):
     nova: bool
     # A frase mostrada é a da página do livro (não uma das inventadas pela IA).
     do_livro: bool = False
+    # "ler" = palavra em inglês, a pessoa diz se sabe. "escrever" = frase em
+    # português + a frase em inglês com a palavra (marcada em **) de buraco,
+    # a pessoa digita. Só palavra já aprendida, revisão sim, revisão não.
+    modo: str = "ler"
+
+
+class ConferirPedido(BaseModel):
+    card_id: int
+    frase_en: str = Field(min_length=1, max_length=400)
+    frase_pt: str = Field("", max_length=400)
+    resposta: str = Field(min_length=1, max_length=80)
+
+
+class Conferencia(BaseModel):
+    veredito: str   # "certo" | "quase" | "errado"
+    explicacao: str
+    # A resposta como fica na frase (corrigida se "quase"); "" se "errado".
+    aceita: str
 
 
 class Contadores(BaseModel):
@@ -392,6 +411,16 @@ def proximo(
         .scalar()
     ) or 0
     frase = frases[vezes % len(frases)]
+    palavra = vocab.get("palavra") or card.front
+    modo = "ler"
+    if review is not None and aprendida(review.fsrs) and vezes % 2 == 1:
+        # Escrever gira pelas frases por conta própria (vezes // 2): senão,
+        # com 2 frases, toda escrita cairia sempre na mesma.
+        for k in range(len(frases)):
+            candidata = frases[(vezes // 2 + k) % len(frases)]
+            if lacuna(candidata.get("en", ""), palavra):
+                frase, modo = candidata, "escrever"
+                break
     do_livro = bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en")
     if deck.pagina_palavras is not None:
         frase = {**frase, "en": juntar_hifen_pela_pagina(frase["en"], arrumar_texto_do_pdf(deck.pagina_texto))}
@@ -400,7 +429,7 @@ def proximo(
         concluido=False,
         card=CardVocab(
             card_id=card.id,
-            palavra=vocab.get("palavra") or card.front,
+            palavra=palavra,
             traducao=vocab.get("traducao") or card.back,
             fala=vocab.get("fala") or "",
             classe=vocab.get("classe") or "",
@@ -409,6 +438,7 @@ def proximo(
             combina=vocab.get("combina") or [],
             nova=review is None,
             do_livro=do_livro,
+            modo=modo,
         ),
         previsao={str(k): v for k, v in prever(review.fsrs if review else None, agora).items()},
         contadores=contadores,
@@ -544,3 +574,28 @@ def explicar(
         # trecho, a revisão mostraria "📖" de um livro que não existe.
         item["trecho"] = None
     return item
+
+
+@router.post("/decks/{deck_id}/conferir", response_model=Conferencia)
+def conferir(
+    deck_id: int,
+    pedido: ConferirPedido,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """Corrige o que a pessoa digitou no card de escrever. O app só chama
+    quando a resposta não bate com a esperada (nem por erro de digitação):
+    aí a IA diz se é sinônimo, quase ou erro. Não grava nada -- a nota vai
+    pelo POST /study/cards/{id}/answer de sempre."""
+    _deck_vocab(deck_id, user_id, db)
+    card = db.query(Card).filter(Card.id == pedido.card_id, Card.deck_id == deck_id).first()
+    if card is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Palavra não encontrada")
+    palavra = (card.vocab or {}).get("palavra") or card.front
+    try:
+        resultado = conferir_escrita(palavra, pedido.frase_en, pedido.frase_pt, pedido.resposta, user_id, db)
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+    except IAError as e:
+        raise erro_http_de_ia(e, "conferir_escrita")
+    return resultado

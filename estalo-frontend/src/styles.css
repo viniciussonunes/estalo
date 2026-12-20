@@ -4110,3 +4110,32 @@ kbd {
   text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .vc-outro-sentido:disabled { opacity: .5; cursor: default; }
 .vc-balao .vc-outro-sentido { display: block; padding: .3rem 0 0; font-size: .8rem; }
+
+/* ─── Vocabulário: escrever a palavra na lacuna (fase 2) ─── */
+.vc-esc { gap: .2rem; }
+.vc-esc-pt { font-family: "Fraunces", serif; font-size: 1.3rem; line-height: 1.45; text-align: center; margin: .2rem 0 0; max-width: 28em; }
+.vc-esc-pt mark { background: none; color: var(--violeta); font-weight: 700; }
+.vc-esc-en { font-size: 1.12rem; line-height: 2.2; text-align: center; margin: .9rem 0 .4rem; max-width: 28em; }
+.vc-esc-lacuna { font: inherit; font-weight: 600; font-size: 16px; color: var(--violeta); background: var(--violeta-suave, #ede9ff);
+  border: 0; border-bottom: 2px solid var(--violeta); border-radius: 6px 6px 0 0; padding: .1rem .35rem; text-align: center;
+  max-width: 100%; margin: 0 .15rem; }
+.vc-esc-lacuna:focus { outline: none; box-shadow: 0 0 0 3px var(--violeta-suave, #ede9ff); }
+.vc-esc-lacuna:disabled { opacity: .7; }
+.vc-esc-dica { font-family: ui-monospace, Menlo, monospace; letter-spacing: .15em; color: var(--tinta-suave); margin: 0 0 .5rem; white-space: pre-wrap; text-align: center; }
+.vc-esc .botao-principal { margin-top: .4rem; }
+.vc-esc-linha { display: flex; justify-content: center; gap: 1.4rem; margin-top: .4rem; }
+.vc-esc-res { width: 100%; border-radius: 12px; padding: .8rem 1rem; margin-top: .8rem; display: grid; gap: .3rem; text-align: left; }
+.vc-esc-res p { margin: 0; font-size: .95rem; line-height: 1.5; }
+.vc-esc-res .vc-esc-res-titulo { font-weight: 700; font-size: 1rem; }
+.vc-esc-res.certo { background: var(--verde-suave); } .vc-esc-res.certo .vc-esc-res-titulo { color: var(--verde); }
+.vc-esc-res.quase { background: var(--ambar-suave); } .vc-esc-res.quase .vc-esc-res-titulo { color: #b45309; }
+.tema-escuro .vc-esc-res.quase .vc-esc-res-titulo { color: var(--ambar); }
+.vc-esc-res.errado { background: var(--perigo-suave); } .vc-esc-res.errado .vc-esc-res-titulo { color: var(--perigo); }
+.vc-esc-res s { color: var(--perigo); text-decoration-thickness: 2px; }
+.vc-esc-diff { font-weight: 700; }
+.vc-esc-diff u { text-decoration: none; background: rgba(245, 158, 11, .35); border-radius: 2px; }
+.vc-esc-quem { font-size: .75rem; color: var(--tinta-suave); }
+.vc-esc-inteira { margin-top: 1rem; }
+.vc-nota-sugerida { position: relative; outline: 2px solid currentColor; outline-offset: 2px; }
+.vc-nota-sugerida::after { content: "sugerido"; position: absolute; top: -.7rem; left: 50%; transform: translateX(-50%);
+  font-size: .64rem; font-weight: 700; background: var(--superficie); padding: 0 .3rem; border-radius: 4px; white-space: nowrap; }

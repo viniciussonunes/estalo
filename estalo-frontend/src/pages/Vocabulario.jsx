@@ -97,6 +97,167 @@ function ComoSeFala({ fala }) {
   );
 }
 
+// ─── Escrever a palavra (fase 2) ───────────────────────────────────────────
+// Palavra já aprendida alterna: uma revisão lendo, outra escrevendo. O
+// servidor manda modo "escrever" e a frase com a palavra marcada em **; o
+// app faz o buraco. Igual, erro de digitação e forma de dicionário no
+// lugar da flexionada ("roll out" onde a frase pede "rolled out") são
+// conferidos aqui, sem IA e sem internet; só resposta DIFERENTE vai pro
+// POST /conferir (protótipo aprovado 2026-12-19: docs/prototipos-escrever).
+
+export function lacunaDa(fraseEn) {
+  const partes = String(fraseEn || "").split(/\*\*(.+?)\*\*/);
+  if (partes.length !== 3) return null;
+  const forma = partes[1].split(/\s+/).filter(Boolean).join(" ");
+  return forma ? { antes: partes[0], forma, depois: partes[2] } : null;
+}
+
+export function normalizarResposta(texto) {
+  return String(texto || "").toLowerCase().replace(/[’‘]/g, "'").replace(/[.,!?;:"]+/g, "")
+    .split(/\s+/).filter(Boolean).join(" ");
+}
+
+function distancia(a, b) {
+  const linha = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = linha[0];
+    linha[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const acima = linha[j];
+      linha[j] = Math.min(linha[j] + 1, linha[j - 1] + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diagonal = acima;
+    }
+  }
+  return linha[b.length];
+}
+
+// Erro de digitação: as mesmas palavras, cada uma com no máximo 1 letra
+// diferente (2 se for longa). Palavra curta tem de ser exata: "up" no lugar
+// de "out" é outra palavra, não grafia. Espaço a mais ou a menos também conta.
+function soGrafia(dela, certo) {
+  if (dela.replace(/ /g, "") === certo.replace(/ /g, "")) return true;
+  const a = dela.split(" "), b = certo.split(" ");
+  if (a.length !== b.length) return false;
+  return a.every((p, i) => p === b[i] || distancia(p, b[i]) <= (b[i].length >= 9 ? 2 : b[i].length >= 5 ? 1 : 0));
+}
+
+export function conferirAqui(resposta, forma, palavra) {
+  const dela = normalizarResposta(resposta), certo = normalizarResposta(forma);
+  if (dela === certo) return { veredito: "certo", local: true };
+  if (dela === normalizarResposta(palavra)) return { veredito: "quase", local: true, tipo: "forma" };
+  if (soGrafia(dela, certo)) return { veredito: "quase", local: true, tipo: "grafia" };
+  return null;
+}
+
+// Botão que o Enter aperta depois de conferir. Sem a IA, quem decide é a pessoa.
+function notaSugerida(resultado, dica) {
+  if (!resultado) return null;
+  if (resultado.veredito === "certo") return dica ? 2 : 3;
+  if (resultado.veredito === "quase") return 2;
+  if (resultado.veredito === "errado" || resultado.veredito === "naosei") return 1;
+  return null;
+}
+
+// "na verdade" destacado na frase em português, quando aparece escrito igual.
+function marcarTraducao(pt, traducao) {
+  const opcoes = String(traducao || "").split(/[,;/]| ou /).map((o) => o.trim())
+    .filter((o) => o.length >= 3).sort((a, b) => b.length - a.length);
+  const baixo = pt.toLowerCase();
+  for (const o of opcoes) {
+    const i = baixo.indexOf(o.toLowerCase());
+    if (i >= 0) return <>{pt.slice(0, i)}<mark>{pt.slice(i, i + o.length)}</mark>{pt.slice(i + o.length)}</>;
+  }
+  return pt;
+}
+
+// Destaca no certo o pedaço que mudou ("eventua<u>l</u>ly").
+function Diferenca({ certo, dela }) {
+  let i = 0;
+  while (i < certo.length && certo[i] === dela[i]) i++;
+  let j = 0;
+  while (j < certo.length - i && j < dela.length - i && certo[certo.length - 1 - j] === dela[dela.length - 1 - j]) j++;
+  return <>{certo.slice(0, i)}<u>{certo.slice(i, certo.length - j)}</u>{certo.slice(certo.length - j)}</>;
+}
+
+const ESCRITA_VAZIA = { resposta: "", dica: false, fase: "pergunta", resultado: null };
+
+const TITULO_VEREDITO = { certo: "✓ Certo", quase: "≈ Quase", errado: "✗ Não é essa", naosei: "Era esta", semia: "Confira você" };
+
+function ResultadoEscrita({ resultado, forma }) {
+  const { veredito, resposta, explicacao } = resultado;
+  const classe = veredito === "naosei" ? "errado" : veredito === "semia" ? "quase" : veredito;
+  let corpo = null;
+  if (veredito === "certo") {
+    corpo = explicacao ? <p>{explicacao}</p> : null;
+  } else if (resultado.tipo === "grafia") {
+    corpo = <p>Você escreveu <s>{resposta}</s>. Só a grafia: <span className="vc-esc-diff" lang="en">
+      <Diferenca certo={forma} dela={normalizarResposta(resposta)} /></span></p>;
+  } else if (resultado.tipo === "forma") {
+    corpo = <p>Você escreveu <s>{resposta}</s>. Nesta frase a forma é <b lang="en">{forma}</b>.</p>;
+  } else if (veredito === "semia") {
+    corpo = <p>Você escreveu <b lang="en">{resposta}</b>. {resultado.erro || "A IA não conseguiu conferir agora."} Compare com a frase e escolha você a nota.</p>;
+  } else if (veredito !== "naosei") {
+    corpo = <><p>Você escreveu <s>{resposta}</s>.</p>{explicacao && <p>{explicacao}</p>}</>;
+  }
+  return (
+    <div className={`vc-esc-res ${classe}`} role="status">
+      <p className="vc-esc-res-titulo">{TITULO_VEREDITO[veredito]}</p>
+      {corpo}
+      {resultado.ia && <p className="vc-esc-quem">Corrigido pela IA</p>}
+    </div>
+  );
+}
+
+function FrenteEscrever({ card, lac, escrita, setEscrita, aoConferir, aoNaoSei, frenteRef, tocada, aoTocar, children }) {
+  const campoRef = useRef(null);
+  const { fase, resultado, dica, resposta } = escrita;
+  useEffect(() => { if (fase === "pergunta") campoRef.current?.focus(); }, [fase, card.card_id]);
+  const dicaTexto = lac.forma.split("").map((c, i) => (c === " " ? " " : i === 0 ? c : "_")).join(" ");
+  return (
+    <div className="vc-frente vc-esc" ref={frenteRef}>
+      <span className="cartao-lado-label">Escrever · Português → Inglês</span>
+      <p className="vc-esc-pt">{marcarTraducao(card.frase.pt, card.traducao)}</p>
+      {fase !== "resultado" ? (
+        <>
+          <p className="vc-esc-en" lang="en">
+            {lac.antes}
+            <input ref={campoRef} className="vc-esc-lacuna" value={resposta} lang="en"
+              style={{ width: `${Math.max(lac.forma.length + 2, 8)}ch` }}
+              aria-label="Palavra que falta" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              disabled={fase === "conferindo"}
+              onChange={(e) => setEscrita((x) => ({ ...x, resposta: e.target.value }))}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); aoConferir(); } }} />
+            {lac.depois}
+          </p>
+          {dica && <p className="vc-esc-dica" aria-label={`Dica: começa com ${lac.forma[0]}`}>{dicaTexto}</p>}
+          <button className="botao-principal" onClick={aoConferir} disabled={!resposta.trim() || fase === "conferindo"}>
+            {fase === "conferindo" ? "Conferindo…" : "Conferir"}
+          </button>
+          <div className="vc-esc-linha">
+            <button type="button" className="botao-texto" disabled={dica || fase === "conferindo"}
+              onClick={() => { setEscrita((x) => ({ ...x, dica: true })); campoRef.current?.focus(); }}>Dica</button>
+            <button type="button" className="botao-texto" disabled={fase === "conferindo"} onClick={aoNaoSei}>Não sei</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <ResultadoEscrita resultado={resultado} forma={lac.forma} />
+          <p className="vc-frase vc-esc-inteira" lang="en">
+            <FraseTocavel texto={card.frase.en} tocada={tocada} aoTocar={aoTocar} />
+          </p>
+          <ComoSeFala fala={card.fala} />
+          {temVoz && (
+            <button type="button" className="botao-texto vc-ouvir-frase" onClick={() => falar(semNegrito(card.frase.en))}>
+              Ouvir a frase
+            </button>
+          )}
+        </>
+      )}
+      {children}
+    </div>
+  );
+}
+
 // ─── Toque na frase da revisão ─────────────────────────────────────────────
 // Toda palavra da frase do card é tocável, menos a estudada (em negrito):
 // tocá-la entregaria a resposta antes de a pessoa tentar lembrar. A
@@ -198,6 +359,8 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   const [erro, setErro] = useState("");
   const [explicacao, setExplicacao] = useState("");
   const [explicando, setExplicando] = useState(false);
+  // Card de escrever: { resposta, dica, fase: pergunta|conferindo|resultado, resultado }.
+  const [escrita, setEscrita] = useState(ESCRITA_VAZIA);
   const online = useOnline();
   // Toque em palavra tenta mesmo com rede "lenta": ela marca uma leitura
   // que passou de 3s, e a IA costuma responder. Só "fora" recusa na hora.
@@ -216,6 +379,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       setVirado(false);
       setExplicacao("");
       setTocada(null);
+      setEscrita(ESCRITA_VAZIA);
     } catch (err) {
       setErro(err.message);
     } finally {
@@ -226,9 +390,39 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   useEffect(() => { carregar(); }, [carregar]);
 
   const card = dados?.card ?? null;
+  // Frase sem marca (não devia vir do servidor) cai no card de ler.
+  const lac = card?.modo === "escrever" ? lacunaDa(card.frase.en) : null;
+  const sugerida = lac && virado ? notaSugerida(escrita.resultado, escrita.dica) : null;
+
+  function mostrarResultado(resultado) {
+    setEscrita((x) => ({ ...x, fase: "resultado", resultado }));
+    setVirado(true);
+    falar(lac.forma);
+  }
+
+  async function conferir() {
+    const resposta = escrita.resposta.trim();
+    if (!card || !lac || !resposta || escrita.fase !== "pergunta") return;
+    const aqui = conferirAqui(resposta, lac.forma, card.palavra);
+    if (aqui) { mostrarResultado({ ...aqui, resposta }); return; }
+    if (conexao === "fora") { mostrarResultado({ veredito: "semia", resposta, erro: "Sem internet, a IA não conferiu." }); return; }
+    const cardId = card.card_id;
+    setEscrita((x) => ({ ...x, fase: "conferindo" }));
+    try {
+      const r = await api.conferirEscrita(deck.id, cardId, card.frase, resposta);
+      mostrarResultado({ ...r, resposta, ia: true });
+    } catch (err) {
+      mostrarResultado({ veredito: "semia", resposta, erro: err.message });
+    }
+  }
+
+  function naoSei() {
+    if (escrita.fase !== "pergunta") return;
+    mostrarResultado({ veredito: "naosei", resposta: escrita.resposta.trim() });
+  }
 
   function mostrar() {
-    if (!card || virado) return;
+    if (!card || virado || lac) return;
     setVirado(true);
     falar(card.palavra);
   }
@@ -308,12 +502,15 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   refResponder.current = responder;
   const refMostrar = useRef(mostrar);
   refMostrar.current = mostrar;
+  const refSugerida = useRef(sugerida);
+  refSugerida.current = sugerida;
   useEffect(() => {
     function onKey(e) {
       if (e.key === "Escape") { setTocada(null); return; }
       if (e.target.closest?.("input, textarea, select, .vc-pg-livre, .vc-balao") || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === " " || e.key === "Enter") {
         if (!virado) { e.preventDefault(); refMostrar.current(); }
+        else if (e.key === "Enter" && refSugerida.current && !e.repeat) { e.preventDefault(); refResponder.current(refSugerida.current); }
       } else if (["1", "2", "3", "4"].includes(e.key) && virado) {
         e.preventDefault();
         refResponder.current(Number(e.key));
@@ -396,6 +593,15 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       <main className="conteudo estudo-centro">
         {erro && <p className="erro">{erro}</p>}
         <div className="cartao-estudo vc-cartao">
+          {lac ? (
+            <FrenteEscrever card={card} lac={lac} escrita={escrita} setEscrita={setEscrita}
+              aoConferir={conferir} aoNaoSei={naoSei} frenteRef={frenteRef} tocada={tocada} aoTocar={tocarNaFrase}>
+              {tocada && (
+                <BalaoPalavra tocada={tocada} alvo={alvo} caixa={frenteRef.current}
+                  aoFechar={fecharBalao} aoAdicionar={adicionarTocada} aoOutroSentido={outroSentidoTocada} />
+              )}
+            </FrenteEscrever>
+          ) : (
           <div className="vc-frente" ref={frenteRef}>
             <span className="cartao-lado-label">
               {card.nova ? "Palavra nova · " : ""}Inglês → Português
@@ -421,16 +627,17 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
                 aoFechar={fecharBalao} aoAdicionar={adicionarTocada} aoOutroSentido={outroSentidoTocada} />
             )}
           </div>
+          )}
 
-          {!virado ? (
+          {!virado ? (lac ? null : (
             <>
               <button className="botao-principal botao-mostrar" onClick={mostrar}>Mostrar resposta</button>
               <p className="vc-atalho"><kbd>espaço</kbd> mostra a resposta</p>
             </>
-          ) : (
+          )) : (
             <>
-              <div className="cartao-divisor" />
-              <div className="vc-verso">
+              {!lac && <div className="cartao-divisor" />}
+              {!lac && <div className="vc-verso">
                 <p className="vc-traducao">{card.traducao}</p>
                 <p className="vc-frase-pt">{card.frase.pt}</p>
                 {card.alerta && <p className="vc-alerta">⚠️ {card.alerta}</p>}
@@ -439,10 +646,11 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
                     Combina com: {card.combina.map((c) => <code key={c} lang="en">{c}</code>)}
                   </p>
                 )}
-              </div>
+              </div>}
               <div className="notas vc-notas">
                 {BOTOES.map((b) => (
-                  <button key={b.tecla} className={`nota nota-${b.classe}`} disabled={enviando}
+                  <button key={b.tecla} className={`nota nota-${b.classe}${sugerida === b.tecla ? " vc-nota-sugerida" : ""}`}
+                    disabled={enviando} aria-description={sugerida === b.tecla ? "sugerido" : undefined}
                     onClick={() => responder(b.tecla)}>
                     <span className="vc-nota-tempo">{tempoLegivel(dados.previsao[String(b.tecla)])}</span>
                     {b.rotulo}
@@ -450,6 +658,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
                   </button>
                 ))}
               </div>
+              {sugerida && <p className="vc-atalho"><kbd>enter</kbd> usa a sugerida</p>}
               {explicacao ? (
                 <div className="revelar-explicacao vc-explicacao">
                   <span className="cartao-lado-label">Explicação</span>

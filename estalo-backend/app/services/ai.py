@@ -30,6 +30,7 @@ nenhuma) dependendo de qual branch fosse seguida.
 """
 import json
 import math
+from contextvars import ContextVar
 import os
 import time
 
@@ -256,6 +257,12 @@ def _chamar_openai_raw(
     raise IAError(f"OpenAI indisponível após {tentativas} tentativa(s) ({ultimo_erro})")
 
 
+# Quem respondeu a última chamada de _chamar_ia neste contexto ("gemini"
+# ou "openai"). Quase ninguém precisa saber; a correção da escrita precisa,
+# porque a OpenAI aceita como "certo" o que não é (ver conferir_escrita).
+provedor_usado: ContextVar[str | None] = ContextVar("provedor_usado", default=None)
+
+
 def _chamar_ia(
     prompt: str,
     user_id: int,
@@ -298,7 +305,9 @@ def _chamar_ia(
                   orcamento_thinking=orcamento_thinking)
     inicio = time.monotonic()
     try:
-        return _despachar(provider, prompt, timeout=timeout, **kwargs)
+        resposta = _despachar(provider, prompt, timeout=timeout, **kwargs)
+        provedor_usado.set(provider)
+        return resposta
     except IAError as erro_primario:
         reserva = _reserva(provider)
         gasto = time.monotonic() - inicio
@@ -312,7 +321,9 @@ def _chamar_ia(
         print(f"[ia_failover] de={provider} para={reserva} gasto={gasto:.0f}s erro={erro_primario!r}")
         sentry_sdk.capture_message(f"IA failover {provider} -> {reserva}: {erro_primario}", level="warning")
         try:
-            return _despachar(reserva, prompt, timeout=min(timeout, int(restante)), tentativas=1, **kwargs)
+            resposta = _despachar(reserva, prompt, timeout=min(timeout, int(restante)), tentativas=1, **kwargs)
+            provedor_usado.set(reserva)
+            return resposta
         except IAError as erro_reserva:
             raise IAError(
                 f"Os dois provedores falharam -- {provider}: {erro_primario}; {reserva}: {erro_reserva}"
