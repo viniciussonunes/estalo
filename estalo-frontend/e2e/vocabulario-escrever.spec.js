@@ -164,6 +164,32 @@ test("palavra curta diferente não passa como grafia: 'up' no lugar de 'out' vai
   expect(ref.conferidos).toHaveLength(1);
 });
 
+test("outra palavra com uma letra de diferença vai à IA; espaço sobrando é só grafia", async ({ page }) => {
+  const thought = {
+    ...ACTUALLY, card_id: 4, palavra: "thought", traducao: "achei",
+    frase: { en: "I **thought** the build was broken.", pt: "Achei que a build estava quebrada." },
+  };
+  const bottleneck = {
+    ...ACTUALLY, card_id: 5, palavra: "bottleneck", traducao: "gargalo",
+    frase: { en: "The database became the main **bottleneck**.", pt: "O banco virou o principal gargalo." },
+  };
+  const ref = await abrir(page, {
+    fila: [thought, bottleneck],
+    conferir: { veredito: "errado", explicacao: "Though é embora.", aceita: "" },
+  });
+  // "though" é uma palavra de verdade, não erro de digitação de "thought".
+  await campo(page).fill("though");
+  await campo(page).press("Enter");
+  await expect(page.getByText("Though é embora.")).toBeVisible();
+  expect(ref.conferidos).toHaveLength(1);
+  await page.keyboard.press("Enter");
+
+  await campo(page).fill("bottle neck");
+  await campo(page).press("Enter");
+  await expect(page.locator(".vc-esc-res.quase")).toContainText("Só a grafia");
+  expect(ref.conferidos).toHaveLength(1);
+});
+
 test("sinônimo aceito pela IA: certo com a explicação", async ({ page }) => {
   await abrir(page, {
     fila: [ACTUALLY],

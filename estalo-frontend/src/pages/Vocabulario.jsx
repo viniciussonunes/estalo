@@ -117,28 +117,13 @@ export function normalizarResposta(texto) {
     .split(/\s+/).filter(Boolean).join(" ");
 }
 
-function distancia(a, b) {
-  const linha = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    let diagonal = linha[0];
-    linha[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const acima = linha[j];
-      linha[j] = Math.min(linha[j] + 1, linha[j - 1] + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
-      diagonal = acima;
-    }
-  }
-  return linha[b.length];
-}
-
-// Erro de digitação: as mesmas palavras, cada uma com no máximo 1 letra
-// diferente (2 se for longa). Palavra curta tem de ser exata: "up" no lugar
-// de "out" é outra palavra, não grafia. Espaço a mais ou a menos também conta.
+// Erro de digitação que o app aceita sozinho: só espaço a mais ou a menos
+// ("bottle neck") e letra dobrada a mais ou a menos ("actualy"). Qualquer
+// outra letra diferente pode ser OUTRA palavra -- "though" no lugar de
+// "thought", "affect" no lugar de "effect" -- e só a IA sabe; vai pra ela.
 function soGrafia(dela, certo) {
-  if (dela.replace(/ /g, "") === certo.replace(/ /g, "")) return true;
-  const a = dela.split(" "), b = certo.split(" ");
-  if (a.length !== b.length) return false;
-  return a.every((p, i) => p === b[i] || distancia(p, b[i]) <= (b[i].length >= 9 ? 2 : b[i].length >= 5 ? 1 : 0));
+  const sem = (t) => t.replace(/ /g, "").replace(/(.)\1+/g, "$1");
+  return dela !== certo && sem(dela) === sem(certo);
 }
 
 export function conferirAqui(resposta, forma, palavra) {
