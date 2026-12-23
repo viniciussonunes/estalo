@@ -435,6 +435,11 @@ export const api = {
   tutorExplicarCard: (cardId) =>
     request(`/study/cards/${cardId}/tutor`, { method: "POST" }),
 
+  // Explicação do tutor em MP3, voz "nova" (ver components/TutorConteudo.jsx).
+  // O servidor guarda pelo texto: só a primeira vez gera (~5 s).
+  vozDoTutor: (texto) =>
+    request("/tutor/voz", { method: "POST", body: { texto }, binario: true }),
+
   // Botão "Explicar" do Modo Revelar -- endpoint separado do Tutor
   // Inteligente acima: resposta sempre curta (≤3 frases) e sem cache,
   // pensada pra aparecer inline sem quebrar o fluxo de revelar cards em

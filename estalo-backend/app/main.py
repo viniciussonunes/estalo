@@ -12,7 +12,7 @@ from app.core import fuso
 from app.core.database import Base, engine
 from app import models  # noqa: F401
 from app.models.card import calcular_content_hash
-from app.routers import admin, audio, auth, folders, decks, cards, study, import_anki, notificacoes, vocabulario
+from app.routers import admin, audio, auth, folders, decks, cards, study, import_anki, notificacoes, tutor_voz, vocabulario
 
 # Precisa vir ANTES de tudo (inclusive de _migrar()/create_all() logo
 # abaixo) -- assim uma falha na migração no cold start também é capturada,
@@ -253,6 +253,7 @@ app.include_router(audio.router)
 app.include_router(audio.router_interno)
 app.include_router(notificacoes.router)
 app.include_router(vocabulario.router)
+app.include_router(tutor_voz.router)
 app.include_router(import_anki.router)
 app.include_router(admin.router)
 

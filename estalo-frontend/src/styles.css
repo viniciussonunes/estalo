@@ -4153,7 +4153,13 @@ kbd {
 .vc-ouv-pt { text-align: center; margin: .3rem 0 0; }
 
 /* Ouvir a explicação do tutor (voz do aparelho, em português) */
-.tutor-ouvir { align-self: flex-start; border: 1px solid var(--borda); background: none; color: var(--violeta); font: inherit;
-  font-weight: 600; font-size: .85rem; border-radius: 999px; padding: .35rem .85rem; min-height: 36px; cursor: pointer; margin: 0 0 .7rem; }
+.tutor-ouvir-barra { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .7rem; }
+.tutor-ouvir { border: 1px solid var(--borda); background: none; color: var(--violeta); font: inherit;
+  font-weight: 600; font-size: .85rem; border-radius: 999px; padding: .35rem .85rem; min-height: 36px; cursor: pointer; }
+.tutor-velocidade { display: flex; border: 1px solid var(--borda); border-radius: 999px; overflow: hidden; }
+.tutor-velocidade button { border: 0; background: none; color: var(--tinta-suave); font: inherit; font-size: .8rem; font-weight: 600;
+  padding: .35rem .6rem; min-height: 36px; cursor: pointer; }
+.tutor-velocidade button[aria-pressed="true"] { background: var(--violeta); color: #fff; }
+.tutor-ouvir-aviso { font-size: .8rem; color: var(--tinta-suave); margin: -.3rem 0 .6rem; }
 .tutor-ouvir[aria-pressed="true"] { background: var(--violeta-suave); border-color: var(--violeta); }
 .tutor-conteudo .tutor-lendo { background: var(--violeta-suave); border-radius: 6px; box-shadow: 0 0 0 4px var(--violeta-suave); }
