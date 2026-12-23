@@ -529,6 +529,19 @@ Responda SÓ um JSON: {"veredito": "certo" | "quase" | "errado", "explicacao": "
 - "aceita": só o que vai na lacuna, como fica na frase: a resposta dela (corrigida se "quase"); vazio se "errado"."""
 
 
+# Ouvir (ditado): o app fala a frase em inglês e a pessoa digita na lacuna
+# a palavra que ouviu. Aqui não existe sinônimo -- vale o que foi dito --
+# então a palavra dita vai no pedido e a IA só explica a diferença de
+# SOM. Medido 2026-12-20 com o flash: sem a última regra da explicação,
+# ele disse que eventually é "eventualmente".
+_INSTRUCAO_OUVIR = """Você corrige exercícios de inglês de brasileiros de nível intermediário (B1-B2).
+A pessoa OUVIU uma frase em inglês (a frase escrita aparece com uma lacuna ___) e digitou a palavra que ouviu na lacuna.
+Responda SÓ um JSON: {"veredito": "quase" | "errado", "explicacao": "..."}
+- "quase": ouviu certo mas escreveu errado (palavra que soa parecido, letra trocada, partícula faltando, tempo verbal).
+- "errado": ouviu outra palavra.
+- "explicacao": em português, no máximo 2 frases curtas, falando com a pessoa ("você"). Foque no SOM: o que diferencia o que ela escreveu do que foi dito, e o que a palavra dela significa se for outra palavra. Não repita a frase inteira. Ao dar o sentido em português, use o sentido desta frase e nunca um falso cognato."""
+
+
 def lacuna(frase_en: str, palavra: str = "") -> tuple[str, str, str] | None:
     """(antes, forma, depois) da frase com UMA palavra marcada em **. None
     se não der pra fazer o buraco: nenhuma marca, mais de uma, ou uma
@@ -549,22 +562,29 @@ def normalizar_resposta(texto: str) -> str:
 
 
 def conferir_escrita(palavra: str, frase_en: str, frase_pt: str, resposta: str,
-                     user_id: int, db: Session) -> dict:
-    """{"veredito", "explicacao", "aceita"}. ValueError se a frase não tem
-    lacuna; pode lançar IAError."""
+                     user_id: int, db: Session, modo: str = "escrever") -> dict:
+    """{"veredito", "explicacao", "aceita"}. modo "ouvir" = ditado. ValueError
+    se a frase não tem lacuna; pode lançar IAError."""
     partes = lacuna(frase_en, palavra)
     if partes is None:
         raise ValueError("Esta frase não tem lacuna")
     antes, forma, depois = partes
     if normalizar_resposta(resposta) == normalizar_resposta(forma):
         return {"veredito": "certo", "explicacao": "", "aceita": forma}
-    pedido = (
-        f'Palavra estudada: "{palavra}"\n'
-        f"Frase: {_sem_asteriscos(antes)}___{_sem_asteriscos(depois)}\n"
-        f"Tradução: {_sem_asteriscos(frase_pt)}\n"
-        f'Resposta da pessoa: "{" ".join(str(resposta).split())[:80]}"'
-    )
-    bruto = _chamar_ia(pedido, user_id, db, timeout=20, instrucao_sistema=_INSTRUCAO_ESCRITA,
+    dela = " ".join(str(resposta).split())[:80]
+    frase = f"{_sem_asteriscos(antes)}___{_sem_asteriscos(depois)}"
+    if modo == "ouvir":
+        pedido = f'Palavra dita na lacuna: "{forma}"\nFrase: {frase}\nO que a pessoa digitou: "{dela}"'
+        instrucao = _INSTRUCAO_OUVIR
+    else:
+        pedido = (
+            f'Palavra estudada: "{palavra}"\n'
+            f"Frase: {frase}\n"
+            f"Tradução: {_sem_asteriscos(frase_pt)}\n"
+            f'Resposta da pessoa: "{dela}"'
+        )
+        instrucao = _INSTRUCAO_ESCRITA
+    bruto = _chamar_ia(pedido, user_id, db, timeout=20, instrucao_sistema=instrucao,
                        model=MODELO_ESCRITA, desabilitar_thinking=True)
     try:
         dado = json.loads(_limpar_json(bruto))
@@ -576,6 +596,14 @@ def conferir_escrita(palavra: str, frase_en: str, frase_pt: str, resposta: str,
     if veredito not in VEREDITOS:
         raise IAError("A IA não deu um veredito")
     explicacao = _sem_asteriscos(_texto(dado.get("explicacao"), 300))
+    if modo == "ouvir":
+        # No ditado, igual já voltou "certo" lá em cima: o que chega aqui
+        # é diferente do que foi dito. Um "certo" da IA vira "quase", e a
+        # explicação dela, que comemoraria, dá lugar a uma neutra.
+        if veredito == "certo":
+            veredito = "quase"
+            explicacao = f"No áudio foi dito “{forma}”."
+        return {"veredito": veredito, "explicacao": explicacao, "aceita": ""}
     aceita = "" if veredito == "errado" else _texto(dado.get("aceita"), 80)
     if veredito == "certo" and ai.provedor_usado.get() == "openai":
         # A reserva aceita quase tudo como sinônimo (ver MODELO_ESCRITA):

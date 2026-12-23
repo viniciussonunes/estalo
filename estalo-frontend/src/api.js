@@ -362,10 +362,10 @@ export const api = {
     }),
   // Card de escrever: só quando a resposta não bate com a esperada (o app
   // confere igual/erro de digitação sozinho). Devolve {veredito, explicacao, aceita}.
-  conferirEscrita: (deckId, cardId, frase, resposta) =>
+  conferirEscrita: (deckId, cardId, frase, resposta, modo = "escrever") =>
     request(`/vocabulario/decks/${deckId}/conferir`, {
       method: "POST",
-      body: { card_id: cardId, frase_en: frase.en, frase_pt: frase.pt, resposta },
+      body: { card_id: cardId, frase_en: frase.en, frase_pt: frase.pt, resposta, modo },
     }),
   adicionarPalavras: (deckId, itens) =>
     request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),

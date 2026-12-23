@@ -7,7 +7,10 @@
  *   - igual, erro de digitação e forma de dicionário são conferidos no
  *     aparelho, sem chamar a IA; o resto vai pro POST /conferir;
  *   - depois de conferir, um dos 4 botões vem sugerido e o Enter usa ele;
- *     sem a IA, a pessoa escolhe (nada sugerido).
+ *     sem a IA, a pessoa escolhe (nada sugerido);
+ *   - card "ouvir" (22/12/2026): o app fala a frase em inglês e a pessoa
+ *     digita o que ouviu; a tradução só aparece depois; devagar conta como
+ *     ajuda; sem voz no aparelho, vira o card de escrever.
  *
  * Não depende do backend: a API é simulada aqui.
  */
@@ -146,7 +149,7 @@ test("resposta diferente vai à IA, que explica; errado sugere Errei", async ({ 
   await expect(page.getByText("Corrigido pela IA")).toBeVisible();
   await expect(sugerida(page)).toContainText("Errei");
   expect(ref.conferidos).toEqual([{
-    card_id: 1, resposta: "currently", frase_en: ACTUALLY.frase.en, frase_pt: ACTUALLY.frase.pt,
+    card_id: 1, resposta: "currently", frase_en: ACTUALLY.frase.en, frase_pt: ACTUALLY.frase.pt, modo: "escrever",
   }]);
   // Dá pra escolher outra nota que não a sugerida.
   await page.keyboard.press("2");
@@ -257,4 +260,88 @@ test("no celular, o card de escrever cabe na tela sem rolar de lado", async ({ p
   expect(Math.abs(caixas[0].y - caixas[1].y)).toBeLessThan(2);
   const depois = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   expect(depois).toBe(true);
+});
+
+
+// ─── Ouvir (ditado) ─────────────────────────────────────────────────────────
+// A voz do aparelho é trocada por um gravador: o teste vê o que seria falado.
+async function gravarFalas(page, { semVoz = false } = {}) {
+  await page.addInitScript((sem) => {
+    if (sem) {
+      delete window.speechSynthesis;
+      delete Window.prototype.speechSynthesis;
+      return;
+    }
+    window.__falas = [];
+    const s = window.speechSynthesis;
+    s.speak = (u) => window.__falas.push({ texto: u.text, velocidade: Math.round(u.rate * 100) / 100 });
+    s.cancel = () => {};
+  }, semVoz);
+}
+const falas = (page) => page.evaluate(() => window.__falas);
+const ouvido = (page) => page.getByRole("textbox", { name: "Palavra que você ouviu" });
+const OUVIR_ACTUALLY = { ...ACTUALLY, modo: "ouvir" };
+const FRASE_FALADA = "The system is actually made of a dozen repositories.";
+
+test("card de ouvir: fala a frase sozinho, mostra a lacuna e esconde a tradução", async ({ page }) => {
+  await gravarFalas(page);
+  await abrir(page, { fila: [OUVIR_ACTUALLY] });
+  await expect(page.getByText("Ouvir · Inglês")).toBeVisible();
+  await expect(page.locator(".vc-esc-en")).toContainText("The system is");
+  await expect(ouvido(page)).toBeFocused();
+  await expect.poll(() => falas(page)).toEqual([{ texto: FRASE_FALADA, velocidade: 0.9 }]);
+  await expect(page.getByText(ACTUALLY.frase.pt)).toHaveCount(0);
+  await expect(page.locator(".vc-esc-pt")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Dica" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Ouvir a frase" }).click();
+  await expect.poll(async () => (await falas(page)).length).toBe(2);
+});
+
+test("ouvir devagar conta como ajuda: acerto sugere Difícil, e a tradução aparece depois", async ({ page }) => {
+  await gravarFalas(page);
+  const ref = await abrir(page, { fila: [OUVIR_ACTUALLY] });
+  await page.getByRole("button", { name: "🐢 Devagar" }).click();
+  await expect(page.getByRole("button", { name: "🐢 Devagar" })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await falas(page)).at(-1)).toEqual({ texto: FRASE_FALADA, velocidade: 0.6 });
+  await expect(ouvido(page)).toBeFocused();
+  await ouvido(page).fill("actually");
+  await ouvido(page).press("Enter");
+  await expect(page.locator(".vc-esc-res.certo")).toContainText("Certo");
+  await expect(page.getByText(ACTUALLY.frase.pt)).toBeVisible();
+  await expect(page.getByRole("button", { name: "🔊 Ouvir de novo" })).toBeVisible();
+  await expect(sugerida(page)).toContainText("Difícil");
+  expect(ref.conferidos).toHaveLength(0);
+});
+
+test("ouvir: palavra diferente vai à IA como ditado; não entendi mostra o que foi dito", async ({ page }) => {
+  await gravarFalas(page);
+  const ref = await abrir(page, {
+    fila: [OUVIR_ACTUALLY, { ...OUVIR_ACTUALLY, card_id: 3, palavra: "eventually", frase: EVENTUALLY.frase }],
+    conferir: { veredito: "quase", explicacao: "Faltou o ly no final do som.", aceita: "" },
+  });
+  await ouvido(page).fill("actual");
+  await ouvido(page).press("Enter");
+  await expect(page.locator(".vc-esc-res.quase")).toContainText("Faltou o ly no final do som.");
+  await expect(sugerida(page)).toContainText("Difícil");
+  expect(ref.conferidos).toEqual([expect.objectContaining({ card_id: 1, resposta: "actual", modo: "ouvir" })]);
+  await page.keyboard.press("Enter");
+
+  await page.getByRole("button", { name: "Não entendi" }).click();
+  await expect(page.locator(".vc-esc-res")).toContainText("Foi dito");
+  await expect(page.locator(".vc-esc-inteira b")).toHaveText("eventually");
+  await expect(sugerida(page)).toContainText("Errei");
+});
+
+test("sem voz no aparelho, o card de ouvir vira o de escrever", async ({ page }) => {
+  await gravarFalas(page, { semVoz: true });
+  const ref = await abrir(page, {
+    fila: [OUVIR_ACTUALLY],
+    conferir: { veredito: "quase", explicacao: "Really é realmente.", aceita: "really" },
+  });
+  await expect(page.getByText("Escrever · Português → Inglês")).toBeVisible();
+  await expect(page.locator(".vc-esc-pt mark")).toHaveText("Na verdade");
+  await campo(page).fill("really");
+  await campo(page).press("Enter");
+  await expect(page.locator(".vc-esc-res.quase")).toBeVisible();
+  expect(ref.conferidos).toEqual([expect.objectContaining({ modo: "escrever" })]);
 });

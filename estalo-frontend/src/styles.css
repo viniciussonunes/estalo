@@ -4139,3 +4139,15 @@ kbd {
 .vc-nota-sugerida { position: relative; outline: 2px solid currentColor; outline-offset: 2px; }
 .vc-nota-sugerida::after { content: "sugerido"; position: absolute; top: -.7rem; left: 50%; transform: translateX(-50%);
   font-size: .64rem; font-weight: 700; background: var(--superficie); padding: 0 .3rem; border-radius: 4px; white-space: nowrap; }
+
+/* Ouvir (ditado): botão grande de tocar a frase e pílulas de devagar/de novo */
+.vc-ouv-play { display: flex; flex-direction: column; align-items: center; gap: .7rem; margin: .6rem 0 .2rem; }
+.vc-ouv-play-botao { width: 88px; height: 88px; border-radius: 50%; border: 0; background: var(--violeta); color: #fff; cursor: pointer;
+  display: grid; place-items: center; box-shadow: 0 8px 20px rgba(92, 84, 232, .3); }
+.vc-ouv-play-botao svg { width: 34px; height: 34px; }
+.vc-ouv-play-botao:focus-visible { outline: 3px solid var(--violeta-suave); outline-offset: 3px; }
+.vc-ouv-pilula { border: 1px solid var(--borda); background: none; color: var(--violeta); font: inherit; font-weight: 600; font-size: .88rem;
+  border-radius: 999px; padding: .45rem .95rem; cursor: pointer; min-height: 40px; }
+.vc-ouv-pilula[aria-pressed="true"] { background: var(--violeta-suave); border-color: var(--violeta); }
+.vc-ouv-linha { display: flex; justify-content: center; gap: .6rem; flex-wrap: wrap; margin-top: .5rem; }
+.vc-ouv-pt { text-align: center; margin: .3rem 0 0; }

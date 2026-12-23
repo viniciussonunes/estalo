@@ -7,6 +7,7 @@ _responder_vocabulario em study.py). Assim a fila offline, o histórico, o
 heatmap e a sequência de dias valem pra vocabulário sem código novo.
 """
 from datetime import datetime, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -115,7 +116,10 @@ class CardVocab(BaseModel):
     do_livro: bool = False
     # "ler" = palavra em inglês, a pessoa diz se sabe. "escrever" = frase em
     # português + a frase em inglês com a palavra (marcada em **) de buraco,
-    # a pessoa digita. Só palavra já aprendida, revisão sim, revisão não.
+    # a pessoa digita. "ouvir" = o app fala a frase em inglês e a pessoa
+    # digita no buraco a palavra que ouviu (sem a frase em português; sem
+    # voz no aparelho, o app mostra como "escrever"). Escrever e ouvir: só
+    # palavra já aprendida, revisão sim, revisão não.
     modo: str = "ler"
 
 
@@ -124,6 +128,8 @@ class ConferirPedido(BaseModel):
     frase_en: str = Field(min_length=1, max_length=400)
     frase_pt: str = Field("", max_length=400)
     resposta: str = Field(min_length=1, max_length=80)
+    # "ouvir" = ditado: a IA compara com a palavra que foi dita.
+    modo: Literal["escrever", "ouvir"] = "escrever"
 
 
 class Conferencia(BaseModel):
@@ -414,12 +420,17 @@ def proximo(
     palavra = vocab.get("palavra") or card.front
     modo = "ler"
     if review is not None and aprendida(review.fsrs) and vezes % 2 == 1:
-        # Escrever gira pelas frases por conta própria (vezes // 2): senão,
-        # com 2 frases, toda escrita cairia sempre na mesma.
+        # Revisão sim, revisão não, a pessoa produz a palavra: escrevendo
+        # (lê a frase em português) e ouvindo (o app fala a frase em
+        # inglês), alternados. Cada um gira pelas frases por conta própria
+        # (vezes // 4), e ouvir começa uma frase à frente: senão, com 2
+        # frases, cairiam sempre na mesma.
+        produzir = "escrever" if (vezes // 2) % 2 == 0 else "ouvir"
+        inicio = vezes // 4 + (produzir == "ouvir")
         for k in range(len(frases)):
-            candidata = frases[(vezes // 2 + k) % len(frases)]
+            candidata = frases[(inicio + k) % len(frases)]
             if lacuna(candidata.get("en", ""), palavra):
-                frase, modo = candidata, "escrever"
+                frase, modo = candidata, produzir
                 break
     do_livro = bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en")
     if deck.pagina_palavras is not None:
@@ -583,7 +594,7 @@ def conferir(
     db: Session = Depends(get_db),
     user_id: int = Depends(get_current_user_id),
 ):
-    """Corrige o que a pessoa digitou no card de escrever. O app só chama
+    """Corrige o que a pessoa digitou no card de escrever ou de ouvir. O app só chama
     quando a resposta não bate com a esperada (nem por erro de digitação):
     aí a IA diz se é sinônimo, quase ou erro. Não grava nada -- a nota vai
     pelo POST /study/cards/{id}/answer de sempre."""
@@ -593,7 +604,8 @@ def conferir(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Palavra não encontrada")
     palavra = (card.vocab or {}).get("palavra") or card.front
     try:
-        resultado = conferir_escrita(palavra, pedido.frase_en, pedido.frase_pt, pedido.resposta, user_id, db)
+        resultado = conferir_escrita(palavra, pedido.frase_en, pedido.frase_pt, pedido.resposta, user_id, db,
+                                     modo=pedido.modo)
     except ValueError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
     except IAError as e:

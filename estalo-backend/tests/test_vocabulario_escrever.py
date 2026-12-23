@@ -41,20 +41,23 @@ def test_palavra_nova_e_em_aprendizado_sempre_e_ler(client, auth, relogio):
     assert _proximo(client, auth, deck["id"])["card"]["modo"] == "ler"
 
 
-def test_aprendida_alterna_ler_e_escrever_e_a_escrita_muda_de_frase(client, auth, vencer):
+def test_aprendida_alterna_ler_escrever_e_ouvir_e_cada_um_muda_de_frase(client, auth, vencer):
     deck = _criar(client, auth, palavras=("pretend",))
     cid = _aprender(client, auth, deck["id"])                  # 1 resposta
     vistos = []
-    for _ in range(4):
+    for _ in range(8):
         vencer(cid)
         card = _proximo(client, auth, deck["id"])["card"]
         assert card["card_id"] == cid
         vistos.append((card["modo"], card["frase"]["en"]))
         _responder(client, auth, cid, 3)
-    assert [m for m, _ in vistos] == ["escrever", "ler", "escrever", "ler"]
-    escritas = [f for m, f in vistos if m == "escrever"]
-    assert len(set(escritas)) == 2                             # não cai sempre na mesma frase
-    assert all("**pretend**" in f for f in escritas)           # o app faz o buraco na marca
+    assert [m for m, _ in vistos] == ["escrever", "ler", "ouvir", "ler"] * 2
+    for modo in ("escrever", "ouvir"):
+        frases = [f for m, f in vistos if m == modo]
+        assert len(set(frases)) == 2                           # não cai sempre na mesma frase
+        assert all("**pretend**" in f for f in frases)         # o app faz o buraco na marca
+    # Na mesma volta, ouvir não repete a frase que acabou de escrever.
+    assert vistos[0][1] != vistos[2][1]
 
 
 def test_errou_escrevendo_volta_a_ler(client, auth, relogio, vencer):
@@ -202,3 +205,42 @@ def test_conferir_recusa_card_de_fora_e_frase_sem_lacuna(client, auth, monkeypat
 
     r = _conferir(client, auth, deck_id, cid, "x", frase_en="Sem lacuna nenhuma.")
     assert r.status_code == 422
+
+
+# ------------------------------------------------------------ ouvir (ditado)
+def test_ouvir_manda_a_palavra_dita_e_nao_a_traducao(client, auth, monkeypatch):
+    pedidos = []
+
+    def falsa(prompt, *a, **k):
+        pedidos.append((prompt, k))
+        return '{"veredito": "quase", "explicacao": "Faltou o **ly** no final."}'
+    monkeypatch.setattr(servico, "_chamar_ia", falsa)
+    deck_id, cid = _deck_actually(client, auth)
+    r = _conferir(client, auth, deck_id, cid, "actual", modo="ouvir")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"veredito": "quase", "explicacao": "Faltou o ly no final.", "aceita": ""}
+    prompt, k = pedidos[0]
+    assert '"actually"' in prompt and "The system is ___ made of" in prompt
+    assert "Na verdade" not in prompt                          # no ditado não tem tradução
+    assert k["instrucao_sistema"] == servico._INSTRUCAO_OUVIR
+
+
+def test_ouvir_igual_nao_gasta_ia(client, auth, monkeypatch):
+    monkeypatch.setattr(servico, "_chamar_ia", lambda *a, **k: pytest.fail("não devia chamar a IA"))
+    deck_id, cid = _deck_actually(client, auth)
+    r = _conferir(client, auth, deck_id, cid, "Actually", modo="ouvir")
+    assert r.json()["veredito"] == "certo"
+
+
+def test_ouvir_certo_da_ia_vira_quase(client, auth, monkeypatch):
+    """Diferente do que foi dito nunca é certo num ditado, nem se a IA achar."""
+    monkeypatch.setattr(servico, "_chamar_ia",
+                        lambda *a, **k: '{"veredito": "certo", "explicacao": "Perfeito!"}')
+    deck_id, cid = _deck_actually(client, auth)
+    r = _conferir(client, auth, deck_id, cid, "in fact", modo="ouvir")
+    assert r.json() == {"veredito": "quase", "explicacao": "No áudio foi dito “actually”.", "aceita": ""}
+
+
+def test_modo_desconhecido_e_recusado(client, auth):
+    deck_id, cid = _deck_actually(client, auth)
+    assert _conferir(client, auth, deck_id, cid, "x", modo="cantar").status_code == 422
