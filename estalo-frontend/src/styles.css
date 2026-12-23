@@ -4151,3 +4151,9 @@ kbd {
 .vc-ouv-pilula[aria-pressed="true"] { background: var(--violeta-suave); border-color: var(--violeta); }
 .vc-ouv-linha { display: flex; justify-content: center; gap: .6rem; flex-wrap: wrap; margin-top: .5rem; }
 .vc-ouv-pt { text-align: center; margin: .3rem 0 0; }
+
+/* Ouvir a explicação do tutor (voz do aparelho, em português) */
+.tutor-ouvir { align-self: flex-start; border: 1px solid var(--borda); background: none; color: var(--violeta); font: inherit;
+  font-weight: 600; font-size: .85rem; border-radius: 999px; padding: .35rem .85rem; min-height: 36px; cursor: pointer; margin: 0 0 .7rem; }
+.tutor-ouvir[aria-pressed="true"] { background: var(--violeta-suave); border-color: var(--violeta); }
+.tutor-conteudo .tutor-lendo { background: var(--violeta-suave); border-radius: 6px; box-shadow: 0 0 0 4px var(--violeta-suave); }

@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import ReactMarkdown from "react-markdown";
+import TutorConteudo from "../components/TutorConteudo.jsx";
 import { api } from "../api.js";
 import useOnline from "../hooks/useOnline.js";
 import ToggleTema from "../components/ToggleTema.jsx";
@@ -186,9 +186,7 @@ export default function Revelar({ deck, aoVoltar }) {
               {explicacaoConceito && (
                 <div className="revelar-explicacao">
                   <span className="cartao-lado-label">Tutor</span>
-                  <div className="tutor-conteudo">
-                    <ReactMarkdown>{explicacaoConceito}</ReactMarkdown>
-                  </div>
+                  <TutorConteudo texto={explicacaoConceito} />
                 </div>
               )}
 

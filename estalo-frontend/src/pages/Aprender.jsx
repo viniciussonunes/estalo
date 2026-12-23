@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import ReactMarkdown from "react-markdown";
+import TutorConteudo from "../components/TutorConteudo.jsx";
 import confetti from "canvas-confetti";
 import { api, QuotaExceededException } from "../api.js";
 import { contar, enfileirar, sincronizar } from "../outbox.js";
@@ -1192,9 +1192,7 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
             {tutorCarregando && <p className="tutor-status">Pensando na melhor forma de explicar…</p>}
             {tutorErro && !tutorCarregando && <p className="tutor-status tutor-status-erro">{tutorErro}</p>}
             {tutorTexto && !tutorCarregando && !tutorErro && (
-              <div className="tutor-conteudo">
-                <ReactMarkdown>{tutorTexto}</ReactMarkdown>
-              </div>
+              <TutorConteudo texto={tutorTexto} />
             )}
       </Modal>
 
@@ -1209,9 +1207,7 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
             )}
             {erroExplicacaoTexto && !erroExplicacaoCarregando && !erroExplicacaoErro && (
               <>
-                <div className="tutor-conteudo">
-                  <ReactMarkdown>{erroExplicacaoTexto}</ReactMarkdown>
-                </div>
+                <TutorConteudo texto={erroExplicacaoTexto} />
 
                 {erroExplicacaoLimite ? (
                   <p className="erro-feedback-limite">

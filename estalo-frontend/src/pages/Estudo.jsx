@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import ReactMarkdown from "react-markdown";
+import TutorConteudo from "../components/TutorConteudo.jsx";
 import { api } from "../api.js";
 import { enfileirar, sincronizar } from "../outbox.js";
 import useOnline from "../hooks/useOnline.js";
@@ -258,9 +258,7 @@ export default function Estudo({ deck, aoVoltar }) {
                   {feedback.tipo_erro && TIPO_ERRO_MENSAGEM[feedback.tipo_erro] && (
                     <p className="revelar-explicacao-resumo">{TIPO_ERRO_MENSAGEM[feedback.tipo_erro]}</p>
                   )}
-                  <div className="tutor-conteudo">
-                    <ReactMarkdown>{feedback.explanation}</ReactMarkdown>
-                  </div>
+                  <TutorConteudo texto={feedback.explanation} />
                 </div>
               )}
 
