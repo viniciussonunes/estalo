@@ -21,10 +21,14 @@ class PedidoVoz(BaseModel):
              responses={200: {"content": {"audio/mpeg": {}}}})
 def voz(pedido: PedidoVoz, db: Session = Depends(get_db), user_id: int = Depends(get_current_user_id)):
     try:
-        mp3 = voz_do_tutor(pedido.texto, user_id, db)
+        mp3, marcas = voz_do_tutor(pedido.texto, user_id, db)
     except ValueError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
     except IAError as e:
         raise erro_http_de_ia(e, "tutor_voz")
     # Mesmo texto, mesmo áudio: o aparelho pode guardar.
-    return Response(mp3, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=2592000"})
+    cabecalhos = {"Cache-Control": "private, max-age=2592000"}
+    if marcas:
+        # Onde cada parágrafo (cada linha do texto) começa, em segundos.
+        cabecalhos["X-Marcas"] = ",".join(f"{m:g}" for m in marcas)
+    return Response(mp3, media_type="audio/mpeg", headers=cabecalhos)

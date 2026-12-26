@@ -4163,3 +4163,15 @@ kbd {
 .tutor-ouvir-aviso { font-size: .8rem; color: var(--tinta-suave); margin: -.3rem 0 .6rem; }
 .tutor-ouvir[aria-pressed="true"] { background: var(--violeta-suave); border-color: var(--violeta); }
 .tutor-conteudo .tutor-lendo { background: var(--violeta-suave); border-radius: 6px; box-shadow: 0 0 0 4px var(--violeta-suave); }
+.tutor-ouvir-dica { font-size: .8rem; color: var(--tinta-suave); margin: -.35rem 0 .7rem; }
+.tutor-tocavel :is(p, li, h1, h2, h3, h4, blockquote, pre) { cursor: pointer; border-radius: 6px; transition: background .15s; }
+.tutor-tocavel :is(p, li, h1, h2, h3, h4, blockquote, pre):active { background: var(--violeta-suave); }
+.tutor-player { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: .6rem;
+  margin-top: .8rem; padding: .55rem .7rem; border: 1px solid var(--violeta); border-radius: 999px;
+  background: var(--superficie, #fff); box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+.tutor-player-play { width: 2.4rem; height: 2.4rem; flex: none; border: 0; border-radius: 50%;
+  background: var(--violeta); color: #fff; font-size: 1rem; cursor: pointer; }
+.tutor-player-play:disabled { opacity: .7; cursor: default; }
+.tutor-player-info { flex: 1; font-size: .85rem; color: var(--tinta); }
+.tutor-player-fechar { width: 2.2rem; height: 2.2rem; flex: none; border: 0; border-radius: 50%;
+  background: none; color: var(--tinta-suave); font-size: 1rem; cursor: pointer; }

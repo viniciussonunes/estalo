@@ -2,12 +2,15 @@
  * Ouvir a explicação do tutor em voz alta.
  *
  * O que estes testes seguram (ver components/TutorConteudo.jsx):
- *   - a voz é a "nova", vinda do POST /tutor/voz com o texto sem markdown,
- *     um bloco por linha; baixada uma vez por texto;
- *   - o trecho lido fica destacado conforme o áudio anda;
+ *   - tocar num parágrafo fala SÓ ele, do segundo que o servidor marcou
+ *     (X-Marcas) até o começo do próximo, e para;
+ *   - "Ouvir tudo" lê do começo ao fim; a barra diz "Ouvindo tudo";
+ *   - pausar/continuar pela barra ou tocando de novo no mesmo parágrafo;
+ *   - a voz vem do POST /tutor/voz com o texto sem markdown, um parágrafo
+ *     por linha, baixada uma vez por texto; sem marcas, estima pelo texto;
  *   - velocidade 1x / 1,25x / 1,5x, muda na hora e fica lembrada;
  *   - servidor fora: cai na voz do aparelho, na mesma velocidade;
- *   - parar e fechar o tutor calam; parar enquanto prepara não toca depois.
+ *   - fechar enquanto prepara não toca depois; fechar o tutor cala.
  *
  * Não depende do backend: a API é simulada aqui. O player de áudio e a voz
  * do aparelho são gravadores falsos.
@@ -16,6 +19,7 @@ import { test, expect } from "@playwright/test";
 
 const TUTOR = "**Intune** gerencia dispositivos.\n\n- Item *um*\n- Item dois\n\nÚltimo parágrafo.";
 const FALADO = "Intune gerencia dispositivos.\nItem um\nItem dois\nÚltimo parágrafo.";
+const MARCAS = "0,2.5,4,6";   // áudio falso de 10 s
 
 const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes|tutor)(\/|$)/;
 
@@ -84,29 +88,31 @@ async function aparelhoFalso(page, { semVoz = false } = {}) {
   await page.addInitScript((sem) => {
     window.__tocou = []; window.__pausas = 0; window.__falas = [];
     const M = HTMLMediaElement.prototype;
-    M.play = function () { window.__audio = this; window.__tocou.push({ src: this.src, rate: this.playbackRate }); this.__tocando = true; return Promise.resolve(); };
+    M.play = function () { window.__audio = this; window.__tocou.push({ src: this.src, rate: this.playbackRate, t: this.currentTime }); this.__tocando = true; return Promise.resolve(); };
     M.pause = function () { window.__pausas++; this.__tocando = false; };
     Object.defineProperty(M, "paused", { get() { return !this.__tocando; } });
     Object.defineProperty(M, "src", { get() { return this.__src || ""; }, set(v) { this.__src = v; } });
-    Object.defineProperty(M, "duration", { get() { return this.__d ?? NaN; } });
+    Object.defineProperty(M, "duration", { get() { return this.__d ?? 10; } });
     Object.defineProperty(M, "currentTime", { get() { return this.__t ?? 0; }, set(v) { this.__t = v; } });
-    window.__andar = (t) => { const a = window.__audio; a.__d = 10; a.__t = t; a.dispatchEvent(new Event("timeupdate")); };
+    window.__andar = (t) => { const a = window.__audio; a.__t = t; a.dispatchEvent(new Event("timeupdate")); };
     window.__acabar = () => { window.__audio.__tocando = false; window.__audio.dispatchEvent(new Event("ended")); };
     if (sem) { delete window.speechSynthesis; delete Window.prototype.speechSynthesis; return; }
     const s = window.speechSynthesis;
     s.getVoices = () => [];
-    s.speak = (u) => window.__falas.push({ texto: u.text, rate: Math.round(u.rate * 100) / 100 });
+    s.speak = (u) => { window.__falas.push({ texto: u.text, rate: Math.round(u.rate * 100) / 100 }); window.__fala = u; };
     s.cancel = () => {};
+    window.__fimDaFala = () => window.__fala.onend?.();
   }, semVoz);
 }
 
-function servidor({ falha = false, atraso = 0 } = {}) {
+function servidor({ falha = false, atraso = 0, marcas = MARCAS } = {}) {
   const pedidos = [];
   const voz = async (route, req) => {
     pedidos.push(req.postDataJSON());
     if (atraso) await new Promise((r) => setTimeout(r, atraso));
     if (falha) return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "IA fora" }) });
-    return route.fulfill({ status: 200, contentType: "audio/mpeg", body: Buffer.from("ID3-mp3-falso") });
+    const headers = marcas ? { "X-Marcas": marcas, "Access-Control-Expose-Headers": "X-Marcas" } : {};
+    return route.fulfill({ status: 200, contentType: "audio/mpeg", headers, body: Buffer.from("ID3-mp3-falso") });
   };
   return { voz, pedidos };
 }
@@ -118,65 +124,116 @@ async function abrirTutor(page, voz) {
   await expect(page.locator(".tutor-conteudo")).toContainText("gerencia dispositivos");
 }
 const tocou = (page) => page.evaluate(() => window.__tocou);
+const paragrafo = (page, texto) => page.locator(".tutor-conteudo").getByText(texto, { exact: true });
+const barra = (page) => page.getByRole("region", { name: "Controle da voz" });
 
-test("tutor: ouvir toca a voz do servidor com o texto sem markdown e destaca o trecho", async ({ page }) => {
+test("tutor: tocar num parágrafo fala só ele, da marca do servidor até o próximo", async ({ page }) => {
   await aparelhoFalso(page);
   const srv = servidor();
   await abrirTutor(page, srv.voz);
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
-  await expect.poll(() => tocou(page)).toEqual([expect.objectContaining({ src: expect.stringMatching(/^blob:/), rate: 1 })]);
+  await paragrafo(page, "Item dois").click();
+  await expect.poll(() => tocou(page)).toEqual([expect.objectContaining({ src: expect.stringMatching(/^blob:/), rate: 1, t: 4 })]);
   expect(srv.pedidos).toEqual([{ texto: FALADO }]);
-  await expect(page.getByRole("button", { name: "⏹ Parar" })).toBeVisible();
-  await page.evaluate(() => window.__andar(0.5));
-  await expect(page.locator(".tutor-lendo")).toHaveText("Intune gerencia dispositivos.");
-  await page.evaluate(() => window.__andar(9.5));
-  await expect(page.locator(".tutor-lendo")).toHaveText("Último parágrafo.");
-  await page.evaluate(() => window.__acabar());
+  await expect(page.locator(".tutor-lendo")).toHaveText("Item dois");
+  await expect(barra(page)).toContainText("Parágrafo 3 de 4");
+  await page.evaluate(() => window.__andar(5.5));
+  await expect(page.locator(".tutor-lendo")).toHaveText("Item dois");
+  // Chegou no começo do próximo parágrafo: para sozinho.
+  await page.evaluate(() => window.__andar(6.1));
+  await expect(barra(page)).toHaveCount(0);
   await expect(page.locator(".tutor-lendo")).toHaveCount(0);
-  // Ouvir de novo não baixa de novo.
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
-  await expect.poll(async () => (await tocou(page)).length).toBe(2);
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  // Outro parágrafo: não baixa de novo.
+  await paragrafo(page, "Intune gerencia dispositivos.").click();
+  await expect.poll(async () => (await tocou(page)).at(-1)?.t).toBe(0);
   expect(srv.pedidos).toHaveLength(1);
   expect(await page.evaluate(() => window.__falas.length)).toBe(0);
+});
+
+test("tutor: ouvir tudo lê do começo ao fim e a barra diz só 'Ouvindo tudo'", async ({ page }) => {
+  await aparelhoFalso(page);
+  await abrirTutor(page, servidor().voz);
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await expect(barra(page)).toHaveText(/^\s*⏸\s*Ouvindo tudo\s*✕\s*$/);
+  await page.evaluate(() => window.__andar(3));
+  await expect(page.locator(".tutor-lendo")).toHaveText("Item um");
+  await page.evaluate(() => window.__andar(9));
+  await expect(page.locator(".tutor-lendo")).toHaveText("Último parágrafo.");
+  await expect(barra(page)).toBeVisible();
+  await page.evaluate(() => window.__acabar());
+  await expect(barra(page)).toHaveCount(0);
+});
+
+test("tutor: pausar e continuar pela barra e tocando de novo no parágrafo", async ({ page }) => {
+  await aparelhoFalso(page);
+  await abrirTutor(page, servidor().voz);
+  await paragrafo(page, "Item um").click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await page.evaluate(() => window.__andar(3));
+  await barra(page).getByRole("button", { name: "Pausar" }).click();
+  await expect(barra(page)).toContainText("Parágrafo 2 de 4 · pausado");
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  await barra(page).getByRole("button", { name: "Continuar" }).click();
+  await expect.poll(async () => (await tocou(page)).at(-1)?.t).toBe(3);   // segue de onde parou
+  await expect(barra(page)).not.toContainText("pausado");
+  await paragrafo(page, "Item um").click();
+  await expect(barra(page)).toContainText("pausado");
+  await paragrafo(page, "Item um").click();
+  await expect(barra(page)).not.toContainText("pausado");
+  await barra(page).getByRole("button", { name: "Fechar a voz" }).click();
+  await expect(barra(page)).toHaveCount(0);
+  await expect(page.locator(".tutor-lendo")).toHaveCount(0);
+});
+
+test("tutor: sem marcas do servidor, acha o parágrafo pelo tamanho do texto", async ({ page }) => {
+  await aparelhoFalso(page);
+  await abrirTutor(page, servidor({ marcas: null }).voz);
+  await paragrafo(page, "Último parágrafo.").click();
+  // 29 + 7 + 9 = 45 de 62 caracteres -> 45/62 de 10 s
+  await expect.poll(async () => (await tocou(page)).at(-1)?.t).toBeCloseTo(10 * 45 / 62, 2);
 });
 
 test("tutor: velocidade muda na hora, fica lembrada e vale ao tocar de novo", async ({ page }) => {
   await aparelhoFalso(page);
   await abrirTutor(page, servidor().voz);
   await expect(page.getByRole("button", { name: "1x" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
   await expect.poll(async () => (await tocou(page)).length).toBe(1);
   await page.getByRole("button", { name: "1,5x" }).click();
   expect(await page.evaluate(() => window.__audio.playbackRate)).toBe(1.5);
   expect(await page.evaluate(() => localStorage.getItem("estalo_tutor_velocidade"))).toBe("1.5");
-  await page.getByRole("button", { name: "⏹ Parar" }).click();
+  await barra(page).getByRole("button", { name: "Fechar a voz" }).click();
   await page.getByRole("button", { name: "1,25x" }).click();
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
+  await paragrafo(page, "Item dois").click();
   await expect.poll(async () => (await tocou(page)).at(-1).rate).toBe(1.25);
 });
 
-test("tutor: servidor fora cai na voz do aparelho, na velocidade escolhida", async ({ page }) => {
+test("tutor: servidor fora cai na voz do aparelho, só no parágrafo tocado", async ({ page }) => {
   await aparelhoFalso(page);
   await abrirTutor(page, servidor({ falha: true }).voz);
   await page.getByRole("button", { name: "1,25x" }).click();
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
+  await paragrafo(page, "Item um").click();
   await expect(page.getByText("Usando a voz do aparelho.")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.__falas)).toEqual([{ texto: "Intune gerencia dispositivos.", rate: 1.25 }]);
-  await expect(page.locator(".tutor-lendo")).toHaveText("Intune gerencia dispositivos.");
+  await expect.poll(() => page.evaluate(() => window.__falas)).toEqual([{ texto: "Item um", rate: 1.25 }]);
+  await expect(page.locator(".tutor-lendo")).toHaveText("Item um");
+  await page.evaluate(() => window.__fimDaFala());
+  await expect(barra(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.__falas)).toHaveLength(1);
   expect(await tocou(page)).toHaveLength(0);
 });
 
-test("tutor: parar enquanto prepara não toca quando o áudio chega; fechar cala", async ({ page }) => {
+test("tutor: fechar enquanto prepara não toca quando o áudio chega; fechar o tutor cala", async ({ page }) => {
   await aparelhoFalso(page);
   await abrirTutor(page, servidor({ atraso: 800 }).voz);
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
-  await expect(page.getByRole("button", { name: "⏳ Preparando…" })).toBeVisible();
-  await page.getByRole("button", { name: "⏳ Preparando…" }).click();
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect(barra(page)).toContainText("Preparando a voz…");
+  await barra(page).getByRole("button", { name: "Fechar a voz" }).click();
   await page.waitForTimeout(1200);
   expect(await tocou(page)).toHaveLength(0);
-  await expect(page.getByRole("button", { name: "🔊 Ouvir explicação" })).toBeVisible();
+  await expect(barra(page)).toHaveCount(0);
 
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
   await expect.poll(async () => (await tocou(page)).length).toBe(1);
   const antes = await page.evaluate(() => window.__pausas);
   await page.keyboard.press("Escape");
@@ -187,6 +244,6 @@ test("tutor: parar enquanto prepara não toca quando o áudio chega; fechar cala
 test("tutor: sem voz no aparelho, a voz do servidor toca do mesmo jeito", async ({ page }) => {
   await aparelhoFalso(page, { semVoz: true });
   await abrirTutor(page, servidor().voz);
-  await page.getByRole("button", { name: "🔊 Ouvir explicação" }).click();
-  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await paragrafo(page, "Último parágrafo.").click();
+  await expect.poll(async () => (await tocou(page)).at(-1)?.t).toBe(6);
 });

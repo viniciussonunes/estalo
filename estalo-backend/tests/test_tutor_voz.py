@@ -20,7 +20,8 @@ def blob(monkeypatch):
 
     def gerar(texto):
         chamadas.append(texto)
-        return b"ID3-mp3-de-" + texto.encode()
+        marcas = [i * 1.5 for i in range(len(texto.split("\n")))]
+        return servico.com_marcas(b"mp3-de-" + texto.encode(), marcas), marcas
     monkeypatch.setattr(servico, "_gerar", gerar)
     return {"guardados": guardados, "chamadas": chamadas}
 
@@ -38,7 +39,7 @@ def test_gera_uma_vez_e_depois_le_do_guardado(client, auth, blob):
     r2 = _voz(client, auth, "  Intune  gerencia dispositivos.\n\n\nÚltimo parágrafo. ")
     assert r2.content == r.content
     assert blob["chamadas"] == ["Intune gerencia dispositivos.\nÚltimo parágrafo."]
-    assert all(c.startswith("tutor-voz/v2/") for c in blob["guardados"])
+    assert all(c.startswith("tutor-voz/v3/") for c in blob["guardados"])
 
 
 def test_texto_diferente_e_arquivo_diferente(client, auth, blob):
@@ -83,7 +84,28 @@ def test_texto_enorme_e_cortado_no_limite(client, auth, blob):
     assert len(blob["chamadas"][0]) == servico.LIMITE_CHARS
 
 
+def test_marcas_vem_no_cabecalho_ao_gerar_e_ao_ler_do_guardado(client, auth, blob):
+    texto = "Primeiro.\nSegundo.\nTerceiro."
+    r = _voz(client, auth, texto)
+    assert r.headers["x-marcas"] == "0,1.5,3"
+    r2 = _voz(client, auth, texto)
+    assert len(blob["chamadas"]) == 1
+    assert r2.headers["x-marcas"] == "0,1.5,3"
+
+
+def test_marcas_ficam_dentro_do_mp3():
+    mp3 = servico.com_marcas(b"\xff\xfbquadros", [0.0, 6.12, 15.92])
+    assert mp3.startswith(b"ID3") and mp3.endswith(b"\xff\xfbquadros")
+    assert servico.marcas_do(mp3) == [0.0, 6.12, 15.92]
+    assert servico.marcas_do(b"\xff\xfbsem-id3") is None
+
+
 # --- Gemini primeiro, OpenAI de reserva (igual ao podcast) -----------------
+
+TAXA = 24000
+FALA = b"\x00\x40" * int(TAXA * 0.5)     # meio segundo de "voz" alta
+CALADO = b"\x00\x00" * int(TAXA * 0.4)   # pausa de 0,4 s
+
 
 @pytest.fixture()
 def provedores(monkeypatch):
@@ -91,7 +113,7 @@ def provedores(monkeypatch):
     from app.core.config import settings
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "g")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "o")
-    estado = {"gemini": [], "openai": [], "gemini_falha": set(), "taxas": {}}
+    estado = {"gemini": [], "openai": [], "gemini_falha": set(), "taxas": {}, "audio": {}}
 
     def chamar(falas, vozes, modelo, formato, timeout):
         (quem, texto), = falas
@@ -99,20 +121,25 @@ def provedores(monkeypatch):
         estado["gemini"].append((modelo, texto))
         if modelo in estado["gemini_falha"]:
             raise TTSError(f"{modelo} indisponível (status 429)")
-        return b"\x01\x00" * 10, estado["taxas"].get(texto, 24000)
+        return estado["audio"].get(texto, FALA), estado["taxas"].get(texto, TAXA)
     monkeypatch.setattr(servico, "_chamar_modelo", chamar)
 
     def openai(texto):
         estado["openai"].append(texto)
-        return b"ID3-nova"
-    monkeypatch.setattr(servico, "_openai", openai)
-    monkeypatch.setattr(servico.audio_storage, "codificar_mp3", lambda pcm, taxa: b"ID3-kore-" + pcm)
+        return FALA, TAXA
+    monkeypatch.setattr(servico, "_trecho_openai", openai)
+    monkeypatch.setattr(servico.audio_storage, "codificar_mp3", lambda pcm, taxa: b"MP3" + pcm)
     return estado
 
 
+def _so_audio(mp3):
+    return mp3[mp3.index(b"MP3") + 3:]
+
+
 def test_gemini_grava_com_a_kore_e_nao_chama_a_openai(provedores):
-    mp3 = servico._gerar("Intune gerencia dispositivos.")
-    assert mp3.startswith(b"ID3-kore-")
+    mp3, marcas = servico._gerar("Intune gerencia dispositivos.")
+    assert _so_audio(mp3) == FALA
+    assert marcas == [0.0] and servico.marcas_do(mp3) == [0.0]
     assert [t for _, t in provedores["gemini"]] == ["Intune gerencia dispositivos."]
     assert provedores["openai"] == []
 
@@ -120,7 +147,7 @@ def test_gemini_grava_com_a_kore_e_nao_chama_a_openai(provedores):
 def test_modelo_novo_cai_e_o_proximo_da_gemini_assume(provedores):
     from app.services.tts import TTS_MODELOS
     provedores["gemini_falha"].add(TTS_MODELOS[0][0])
-    assert servico._gerar("Explicação.").startswith(b"ID3-kore-")
+    servico._gerar("Explicação.")
     assert [m for m, _ in provedores["gemini"]] == [TTS_MODELOS[0][0], TTS_MODELOS[1][0]]
     assert provedores["openai"] == []
 
@@ -129,14 +156,16 @@ def test_gemini_toda_fora_a_explicacao_inteira_vai_pra_nova(provedores):
     from app.services.tts import TTS_MODELOS
     provedores["gemini_falha"].update(m for m, _ in TTS_MODELOS)
     texto = "Primeiro parágrafo.\nSegundo parágrafo."
-    assert servico._gerar(texto) == b"ID3-nova"
+    mp3, marcas = servico._gerar(texto)
     assert provedores["openai"] == [texto]
+    assert _so_audio(mp3) == FALA and len(marcas) == 2
 
 
 def test_trechos_com_taxas_diferentes_vao_pra_reserva(provedores, monkeypatch):
     monkeypatch.setattr(servico, "CHARS_POR_TRECHO", 20)
     provedores["taxas"]["Segundo parágrafo."] = 48000
-    assert servico._gerar("Primeiro parágrafo.\nSegundo parágrafo.") == b"ID3-nova"
+    servico._gerar("Primeiro parágrafo.\nSegundo parágrafo.")
+    assert provedores["openai"] == ["Primeiro parágrafo.", "Segundo parágrafo."]
 
 
 def test_explicacao_longa_e_picada_entre_paragrafos_e_emendada(provedores, monkeypatch):
@@ -147,11 +176,29 @@ def test_explicacao_longa_e_picada_entre_paragrafos_e_emendada(provedores, monke
         "Um parágrafo bem maior.",
         "Tem duas frases longas aqui.",
     ]
-    mp3 = servico._gerar(texto)
+    mp3, marcas = servico._gerar(texto)
     assert len(provedores["gemini"]) == 3
-    # três trechos de 20 bytes + duas pausas entre eles
-    pausa = len(servico.silencio(servico.PAUSA_ENTRE_TRECHOS_S, 24000))
-    assert len(mp3) == len(b"ID3-kore-") + 3 * 20 + 2 * pausa
+    pausa = servico.silencio(servico.PAUSA_ENTRE_TRECHOS_S, TAXA)
+    assert _so_audio(mp3) == FALA + pausa + FALA + pausa + FALA
+    # 3 parágrafos: o 3º começa no início exato do 2º trecho; o 3º trecho é
+    # continuação dele (não ganha marca).
+    assert len(marcas) == 3
+    assert marcas[2] == round(0.5 + servico.PAUSA_ENTRE_TRECHOS_S, 2)
+
+
+def test_marca_dentro_do_trecho_vai_pro_fim_da_pausa(provedores):
+    # Dois parágrafos num trecho só; a estimativa pelo texto cai no meio da
+    # fala, mas a pausa real está um pouco depois: a marca vai pra lá.
+    texto = "Curto.\nUm segundo parágrafo."
+    provedores["audio"][texto] = FALA + FALA + CALADO + FALA
+    _, marcas = servico._gerar(texto)
+    volta = (2 * len(FALA) + len(CALADO)) / 2 / TAXA       # 1,4 s
+    assert marcas == [0.0, round(volta - servico.FOLGA_ANTES_S, 2)]
+
+
+def test_sem_pausa_por_perto_fica_a_estimativa():
+    silencio_q = [False] * 500
+    assert servico.ajustar_a_pausa(silencio_q, 3.0) == 3.0
 
 
 def test_sem_nenhuma_voz_levanta_erro(provedores, monkeypatch):
@@ -159,6 +206,6 @@ def test_sem_nenhuma_voz_levanta_erro(provedores, monkeypatch):
     provedores["gemini_falha"].update(m for m, _ in TTS_MODELOS)
     def falha(texto):
         raise TTSError("OpenAI TTS recusou (500)")
-    monkeypatch.setattr(servico, "_openai", falha)
+    monkeypatch.setattr(servico, "_trecho_openai", falha)
     with pytest.raises(TTSError):
         servico._gerar("Explicação.")

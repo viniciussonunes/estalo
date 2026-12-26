@@ -4,17 +4,20 @@ import { api } from "../api.js";
 import { estaOnline } from "../conexao.js";
 
 /**
- * Explicação do tutor (markdown) com um botão de ouvir em voz alta.
+ * Explicação do tutor (markdown) que se ouve em voz alta.
  *
- * Voz "nova" da OpenAI, gerada no servidor e guardada pelo texto: a voz
- * do aparelho soava robótica e lenta no Android do usuário, que escolheu
- * a nova ouvindo amostras (2026-12-22, docs/prototipos-tutor-voz). Sem
- * internet, ou com a IA fora, cai na voz do aparelho -- melhor que nada.
+ * Tocar num parágrafo fala SÓ aquele parágrafo e para (pedido do usuário,
+ * 2026-12-23: "tocar com o dedo no trecho e ele automaticamente já falar").
+ * "Ouvir tudo" lê do começo ao fim. Enquanto toca, uma barra no pé tem
+ * pausar/continuar e fechar; tocar de novo no mesmo parágrafo também pausa.
  *
- * Velocidade 1x / 1,25x / 1,5x, lembrada no aparelho. O trecho lido fica
- * destacado: na voz do aparelho, bloco a bloco pelo fim de cada fala; no
- * MP3 (um arquivo só), pela fração do tempo contra a fração do texto --
- * aproximado, mas acompanha. Sem pausa: ouvir / parar.
+ * Voz: MP3 gerado no servidor (Gemini Kore, OpenAI nova de reserva) e
+ * guardado pelo texto. Um arquivo só pra explicação inteira; o servidor diz
+ * em que segundo cada parágrafo começa (cabeçalho X-Marcas). Sem as marcas
+ * (servidor antigo), o parágrafo é achado pela fração do texto. Sem
+ * internet, ou com a IA fora, cai na voz do aparelho, parágrafo a parágrafo.
+ *
+ * Velocidade 1x / 1,25x / 1,5x, lembrada no aparelho.
  */
 
 const temVoz = typeof window !== "undefined" && "speechSynthesis" in window;
@@ -22,7 +25,16 @@ const BLOCOS = "p, li, h1, h2, h3, h4, blockquote, pre";
 export const VELOCIDADES = [1, 1.25, 1.5];
 const CHAVE_VELOCIDADE = "estalo_tutor_velocidade";
 // Áudio já baixado nesta sessão, pelo texto: reabrir o tutor toca na hora.
+// texto -> { url, marcas }
 const baixados = new Map();
+
+// O texto de um parágrafo como vai pro servidor: uma linha, espaços únicos.
+const textoDe = (el) => el.textContent.replace(/\s+/g, " ").trim();
+
+function lerMarcas(cabecalhos, n) {
+  const m = (cabecalhos?.get?.("X-Marcas") || "").split(",").map(Number);
+  return m.length === n && m.every((x) => Number.isFinite(x)) ? m : null;
+}
 
 function velocidadeSalva() {
   try {
@@ -42,20 +54,32 @@ export default function TutorConteudo({ texto }) {
   const caixaRef = useRef(null);
   const audioRef = useRef(null);
   const geracao = useRef(0);
-  // parado | preparando | lendo
+  // parado | preparando | lendo | pausado
   const [estado, setEstado] = useState("parado");
+  // O que está tocando: { de, ate, atual } em índices de parágrafo.
+  const [faixa, setFaixa] = useState(null);
+  const faixaRef = useRef(null);
+  const [total, setTotal] = useState(0);
   const [aviso, setAviso] = useState("");
   const [velocidade, setVelocidade] = useState(velocidadeSalva);
   const velRef = useRef(velocidade);
   velRef.current = velocidade;
+  const modo = useRef(null);   // "mp3" | "aparelho"
 
-  function limparDestaque() {
-    caixaRef.current?.querySelectorAll(".tutor-lendo").forEach((el) => el.classList.remove("tutor-lendo"));
+  function mudarFaixa(f) { faixaRef.current = f; setFaixa(f); }
+
+  function blocosDoTexto() {
+    const caixa = caixaRef.current;
+    if (!caixa) return [];
+    // Item de lista com parágrafo dentro: conta só o de dentro, uma vez.
+    return [...caixa.querySelectorAll(BLOCOS)].filter((el) => !el.querySelector(BLOCOS) && textoDe(el));
   }
-  function destacar(el) {
-    if (el?.classList.contains("tutor-lendo")) return;
-    limparDestaque();
-    el?.classList.add("tutor-lendo");
+
+  function marcar(i) {
+    const blocos = blocosDoTexto();
+    blocos.forEach((el, j) => el.classList.toggle("tutor-lendo", j === i));
+    const f = faixaRef.current;
+    if (f && f.atual !== i) mudarFaixa({ ...f, atual: i });
   }
 
   function calar() {
@@ -64,88 +88,141 @@ export default function TutorConteudo({ texto }) {
     const a = audioRef.current;
     if (a) { a.pause(); a.ontimeupdate = a.onended = a.onerror = null; }
   }
-  function parar() {
+  function fechar() {
     calar();
-    limparDestaque();
+    marcar(-1);
+    mudarFaixa(null);
     setEstado("parado");
   }
 
-  function blocosDoTexto() {
-    const caixa = caixaRef.current;
-    if (!caixa) return [];
-    // Item de lista com parágrafo dentro: lê só o de dentro, uma vez.
-    return [...caixa.querySelectorAll(BLOCOS)].filter((el) => !el.querySelector(BLOCOS) && el.textContent.trim());
-  }
-
-  function ouvirNoAparelho(blocos, minha) {
-    if (!temVoz) { setEstado("parado"); return; }
+  // ---- voz do aparelho: parágrafo a parágrafo ----
+  function falarNoAparelho(blocos, de, ate, minha) {
+    if (!temVoz) { fechar(); setAviso("Não foi possível ouvir agora."); return; }
+    modo.current = "aparelho";
     const voz = vozPortugues();
     setEstado("lendo");
     const falar = (i) => {
       if (minha !== geracao.current) return;
-      if (i >= blocos.length) { limparDestaque(); setEstado("parado"); return; }
-      destacar(blocos[i]);
-      const fala = new SpeechSynthesisUtterance(blocos[i].textContent.trim());
+      if (i > ate) { fechar(); return; }
+      marcar(i);
+      const fala = new SpeechSynthesisUtterance(textoDe(blocos[i]));
       fala.lang = voz?.lang || "pt-BR";
       if (voz) fala.voice = voz;
       fala.rate = velRef.current;
       fala.onend = () => falar(i + 1);
-      fala.onerror = () => { if (minha === geracao.current) { limparDestaque(); setEstado("parado"); } };
+      fala.onerror = () => { if (minha === geracao.current) fechar(); };
       window.speechSynthesis.speak(fala);
     };
     window.speechSynthesis.cancel();
-    falar(0);
+    falar(de);
   }
 
-  function tocarMp3(url, blocos, minha) {
+  // ---- MP3: um arquivo só; cada parágrafo começa na sua marca ----
+  async function tocarMp3({ url, marcas }, blocos, de, ate, minha) {
     const a = audioRef.current;
-    // Onde cada bloco termina, em fração do texto todo.
-    const tamanhos = blocos.map((el) => el.textContent.trim().length);
-    const total = tamanhos.reduce((x, y) => x + y, 0) || 1;
-    let soma = 0;
-    const fins = tamanhos.map((t) => (soma += t) / total);
-    a.src = url;
+    modo.current = "mp3";
+    if (a.src !== url) a.src = url;
     a.playbackRate = velRef.current;
+    // Em segundos. Sem marcas do servidor: pela fração do texto.
+    let inicios = () => marcas;
+    if (!marcas) {
+      const tamanhos = blocos.map((el) => textoDe(el).length);
+      const soma = tamanhos.reduce((x, y) => x + y, 0) || 1;
+      let acc = 0;
+      const fracoes = tamanhos.map((t) => { const ini = acc / soma; acc += t; return ini; });
+      inicios = () => fracoes.map((f) => f * a.duration);
+    }
+    const fimDe = (i) => (i + 1 < blocos.length ? inicios()[i + 1] : Infinity);
     a.ontimeupdate = () => {
       if (minha !== geracao.current || !a.duration) return;
-      const f = a.currentTime / a.duration;
-      destacar(blocos[Math.min(fins.findIndex((fim) => f < fim), blocos.length - 1)] || blocos.at(-1));
+      const t = a.currentTime;
+      if (t >= fimDe(ate)) { fechar(); return; }
+      let i = de;
+      while (i < ate && t >= fimDe(i)) i++;
+      marcar(i);
     };
-    a.onended = () => { if (minha === geracao.current) { limparDestaque(); setEstado("parado"); } };
-    a.onerror = () => { if (minha === geracao.current) ouvirNoAparelho(blocos, minha); };
+    a.onended = () => { if (minha === geracao.current) fechar(); };
+    a.onerror = () => { if (minha === geracao.current) falarNoAparelho(blocos, de, ate, minha); };
+    if (!a.duration) {
+      await new Promise((ok, erro) => {
+        a.onloadedmetadata = ok;
+        a.onerror = erro;
+        a.load?.();
+      });
+      a.onerror = () => { if (minha === geracao.current) falarNoAparelho(blocos, de, ate, minha); };
+    }
+    if (minha !== geracao.current) return;
+    a.currentTime = inicios()[de];
+    marcar(de);
     setEstado("lendo");
-    return a.play().then(() => { a.playbackRate = velRef.current; });
+    await a.play();
+    a.playbackRate = velRef.current;
   }
 
-  async function ouvir() {
+  async function tocar(de, ate) {
     const blocos = blocosDoTexto();
     if (!blocos.length) return;
     calar();
     const minha = ++geracao.current;
     setAviso("");
-    // Criado no toque: o navegador só deixa tocar som pedido por um toque,
-    // e o MP3 pode levar uns segundos pra chegar.
+    setTotal(blocos.length);
+    mudarFaixa({ de, ate, atual: de });
+    marcar(de);
+    // Criado no toque: o navegador só deixa tocar som pedido por um toque.
     if (!audioRef.current) audioRef.current = new Audio();
-    const chave = blocos.map((el) => el.textContent.trim()).join("\n");
-    let url = baixados.get(chave);
-    if (!url && estaOnline()) {
+    const chave = blocos.map(textoDe).join("\n");
+    let audio = baixados.get(chave);
+    if (!audio && estaOnline()) {
       setEstado("preparando");
       try {
-        const { bytes } = await api.vozDoTutor(chave);
-        url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
-        baixados.set(chave, url);
+        const { bytes, cabecalhos } = await api.vozDoTutor(chave);
+        audio = {
+          url: URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" })),
+          marcas: lerMarcas(cabecalhos, blocos.length),
+        };
+        baixados.set(chave, audio);
       } catch {
-        url = null;
+        audio = null;
       }
-      if (minha !== geracao.current) return;   // parou ou fechou enquanto preparava
+      if (minha !== geracao.current) return;   // fechou ou tocou noutro enquanto preparava
     }
-    if (url) {
-      try { await tocarMp3(url, blocos, minha); return; } catch { /* cai na voz do aparelho */ }
+    if (audio) {
+      try { await tocarMp3(audio, blocos, de, ate, minha); return; } catch { /* cai na voz do aparelho */ }
       if (minha !== geracao.current) return;
     }
-    if (!temVoz) { setEstado("parado"); setAviso("Não foi possível ouvir agora."); return; }
-    setAviso("Usando a voz do aparelho.");
-    ouvirNoAparelho(blocos, minha);
+    if (temVoz) setAviso("Usando a voz do aparelho.");
+    falarNoAparelho(blocos, de, ate, minha);
+  }
+
+  function pausar() {
+    if (estado !== "lendo") return;
+    if (modo.current === "mp3") audioRef.current?.pause();
+    else { geracao.current++; if (temVoz) window.speechSynthesis.cancel(); }
+    setEstado("pausado");
+  }
+  function continuar() {
+    const f = faixaRef.current;
+    if (estado !== "pausado" || !f) return;
+    if (modo.current === "mp3") {
+      audioRef.current.playbackRate = velRef.current;
+      audioRef.current.play().then(() => setEstado("lendo")).catch(() => tocar(f.atual, f.ate));
+    } else {
+      // A voz do aparelho não retoma no meio da frase com segurança no
+      // Android: recomeça o parágrafo em que parou.
+      falarNoAparelho(blocosDoTexto(), f.atual, f.ate, ++geracao.current);
+    }
+  }
+
+  function tocouNoTexto(e) {
+    if (e.target.closest("a")) return;                     // link segue sendo link
+    if (String(window.getSelection?.() || "").trim()) return; // estava selecionando pra copiar
+    const blocos = blocosDoTexto();
+    const i = blocos.findIndex((el) => el.contains(e.target));
+    if (i < 0) return;
+    const f = faixaRef.current;
+    if (f && f.atual === i && estado === "lendo") return pausar();
+    if (f && f.atual === i && estado === "pausado") return continuar();
+    tocar(i, i);
   }
 
   function mudarVelocidade(v) {
@@ -153,8 +230,11 @@ export default function TutorConteudo({ texto }) {
     velRef.current = v;
     try { localStorage.setItem(CHAVE_VELOCIDADE, String(v)); } catch { /* sem storage: só nesta tela */ }
     const a = audioRef.current;
-    if (a && !a.paused) a.playbackRate = v;            // MP3 muda na hora
-    else if (estado === "lendo") ouvir();               // aparelho: recomeça na nova velocidade
+    if (modo.current === "mp3" && a && !a.paused) a.playbackRate = v;     // MP3 muda na hora
+    else if (modo.current === "aparelho" && estado === "lendo" && faixaRef.current) {
+      const f = faixaRef.current;                                          // aparelho: recomeça o parágrafo
+      falarNoAparelho(blocosDoTexto(), f.atual, f.ate, ++geracao.current);
+    }
   }
 
   // Texto novo ou tela fechada: para de falar.
@@ -164,12 +244,14 @@ export default function TutorConteudo({ texto }) {
     audioRef.current?.pause();
   }, [texto]);
 
+  const ativo = estado !== "parado" && faixa;
+  const tudo = faixa && (faixa.de !== faixa.ate || total === 1);
+
   return (
-    <>
+    <div className="tutor-voz">
       <div className="tutor-ouvir-barra">
-        <button type="button" className="tutor-ouvir" aria-pressed={estado !== "parado"}
-          onClick={estado === "parado" ? ouvir : parar}>
-          {estado === "preparando" ? "⏳ Preparando…" : estado === "lendo" ? "⏹ Parar" : "🔊 Ouvir explicação"}
+        <button type="button" className="tutor-ouvir" onClick={() => tocar(0, blocosDoTexto().length - 1)}>
+          🔊 Ouvir tudo
         </button>
         <div className="tutor-velocidade" role="group" aria-label="Velocidade da voz">
           {VELOCIDADES.map((v) => (
@@ -179,10 +261,26 @@ export default function TutorConteudo({ texto }) {
           ))}
         </div>
       </div>
+      <p className="tutor-ouvir-dica">ou toque num parágrafo para ouvir só ele</p>
       {aviso && <p className="tutor-ouvir-aviso">{aviso}</p>}
-      <div className="tutor-conteudo" ref={caixaRef}>
+      <div className="tutor-conteudo tutor-tocavel" ref={caixaRef} onClick={tocouNoTexto}>
         <ReactMarkdown>{texto}</ReactMarkdown>
       </div>
-    </>
+      {ativo && (
+        <div className="tutor-player" role="region" aria-label="Controle da voz">
+          <button type="button" className="tutor-player-play"
+            aria-label={estado === "lendo" ? "Pausar" : "Continuar"}
+            disabled={estado === "preparando"}
+            onClick={estado === "lendo" ? pausar : continuar}>
+            {estado === "preparando" ? "⏳" : estado === "lendo" ? "⏸" : "▶"}
+          </button>
+          <span className="tutor-player-info">
+            {estado === "preparando" ? "Preparando a voz…"
+              : `${tudo ? "Ouvindo tudo" : `Parágrafo ${faixa.atual + 1} de ${total}`}${estado === "pausado" ? " · pausado" : ""}`}
+          </span>
+          <button type="button" className="tutor-player-fechar" aria-label="Fechar a voz" onClick={fechar}>✕</button>
+        </div>
+      )}
+    </div>
   );
 }
