@@ -273,6 +273,10 @@ def revisao_global(
         .join(Review, (Review.card_id == Card.id) & (Review.user_id == user_id))
         .outerjoin(Folder, Deck.folder_id == Folder.id)
         .filter(Deck.owner_id == user_id, Review.due_date < fim_do_dia)
+        # Inglês tem entrada própria (revisão de vocabulário: revelar,
+        # escrever, ouvir, FSRS), pedido do usuário em 2026-12-26. Aqui
+        # seria só múltipla escolha.
+        .filter(Deck.formato != "vocabulario")
     )
     if deck_ids_da_pasta is not None:
         query = query.filter(Deck.id.in_(deck_ids_da_pasta))

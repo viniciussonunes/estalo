@@ -39,6 +39,21 @@ function achatarPastas(arvore, nivel = 0) {
 }
 
 /** Coleta todos os decks dentro de uma pasta (recursivo) */
+const ehIngles = (deck) => deck?.formato === "vocabulario";
+
+/** Vencidos (críticos + hoje) de uma lista de decks. */
+function pendentesDe(decks, statsMap) {
+  return decks.reduce((soma, d) => soma + (statsMap[d.id]?.criticos ?? 0) + (statsMap[d.id]?.hoje ?? 0), 0);
+}
+
+/** Decks de inglês com palavras vencidas, os mais cheios primeiro. */
+function inglesComPendentes(decks, statsMap) {
+  return decks.filter(ehIngles)
+    .map(deck => ({ deck, pendentes: pendentesDe([deck], statsMap) }))
+    .filter(i => i.pendentes > 0)
+    .sort((a, b) => b.pendentes - a.pendentes);
+}
+
 function coletarDecks(pasta, todosDecks) {
   const diretos = todosDecks.filter(d => d.folder_id === pasta.id);
   const filhos  = (pasta.children || []).flatMap(sub => coletarDecks(sub, todosDecks));
@@ -601,9 +616,12 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
   // O VisaoGeral (mais abaixo) usa o MESMO número, em vez de cada um
   // calcular a sua conta (era a origem da divergência que ele tinha antes,
   // com uma estimativa via memorization_pct).
-  const totalPendentes = Object.values(statsMap).reduce(
-    (soma, s) => soma + (s?.criticos ?? 0) + (s?.hoje ?? 0), 0
-  );
+  //
+  // Os decks de inglês (vocabulário) ficam FORA desse número desde
+  // 2026-12-26: a Revisão Geral é múltipla escolha, e o inglês tem
+  // entrada própria (revisão de vocabulário), logo abaixo dela.
+  const totalPendentes = pendentesDe(todosDecks.filter(d => !ehIngles(d)), statsMap);
+  const inglesPendente = inglesComPendentes(todosDecks, statsMap);
 
   // Zero pendentes e "não sei quantos" são coisas DIFERENTES, e tratá-las
   // igual fazia o app comemorar sobre dados que nunca chegaram: com decks
@@ -618,9 +636,11 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
   // Mesmo número, mas só dos decks dentro da pasta atual (+ subpastas) —
   // alimenta o Card Herói de "Estudar Pasta" quando não se está no Início.
   const statsAgregadasPastaAtiva = pastaAtiva ? agregarStats(pastaAtiva, todosDecks, statsMap) : null;
+  const decksDaPastaAtiva = pastaAtiva ? coletarDecks(pastaAtiva, todosDecks) : [];
   const totalPendentesPastaAtiva = statsAgregadasPastaAtiva
-    ? statsAgregadasPastaAtiva.criticos + statsAgregadasPastaAtiva.hoje
+    ? pendentesDe(decksDaPastaAtiva.filter(d => !ehIngles(d)), statsMap)
     : 0;
+  const inglesPendentePastaAtiva = inglesComPendentes(decksDaPastaAtiva, statsMap);
 
   return (
     <div className="pagina dashboard-layout">
@@ -651,7 +671,9 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
         <div className="hero-revisao-faixa">
           <div className="hero-revisao-container">
             <HeroRevisaoGlobal total={totalPendentes} aoEstudarTudo={aoEstudarTudo}
-              porSessao={cardsPorSessao} desconhecido={pendentesDesconhecidos} />
+              porSessao={cardsPorSessao} desconhecido={pendentesDesconhecidos}
+              temIngles={inglesPendente.length > 0} />
+            {!pendentesDesconhecidos && <HeroIngles itens={inglesPendente} aoRevisar={aoEstudar} />}
           </div>
         </div>
       )}
@@ -665,7 +687,9 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
               pasta={pastaAtiva}
               porSessao={cardsPorSessao}
               desconhecido={pendentesDesconhecidos}
+              temIngles={inglesPendentePastaAtiva.length > 0}
             />
+            {!pendentesDesconhecidos && <HeroIngles itens={inglesPendentePastaAtiva} aoRevisar={aoEstudar} />}
           </div>
         </div>
       )}
@@ -754,7 +778,7 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
 
         {/* Visão Geral — só na raiz, e não durante busca */}
         {!pastaAtiva && !carregando && !emBusca && todosDecks.length > 0 && (
-          <VisaoGeral decks={todosDecks} pendentesReais={totalPendentes}
+          <VisaoGeral decks={todosDecks} pendentesReais={totalPendentes + inglesPendente.reduce((s, i) => s + i.pendentes, 0)}
             pendentesDesconhecidos={pendentesDesconhecidos} />
         )}
 
@@ -1471,7 +1495,7 @@ function PrimeiroUso({ online, aoCriarDeck, aoCriarPasta }) {
   );
 }
 
-function HeroRevisaoGlobal({ total, aoEstudarTudo, pasta = null, porSessao = 15, desconhecido = false }) {
+function HeroRevisaoGlobal({ total, aoEstudarTudo, pasta = null, porSessao = 15, desconhecido = false, temIngles = false }) {
   // Não sabemos: nem comemora, nem inventa número. Só nomeia o estado --
   // a faixa de "sem conexão" (quando é o caso) já explica o porquê.
   if (desconhecido) {
@@ -1493,10 +1517,12 @@ function HeroRevisaoGlobal({ total, aoEstudarTudo, pasta = null, porSessao = 15,
         <span className="hero-revisao-icone-limpo">✓</span>
         <div className="hero-revisao-texto">
           <span className="hero-revisao-titulo">
-            {pasta ? `"${pasta.name}" está em dia ✓` : "Parabéns! Está tudo em dia para hoje ✓"}
+            {temIngles ? "Cards em dia ✓"
+              : pasta ? `"${pasta.name}" está em dia ✓` : "Parabéns! Está tudo em dia para hoje ✓"}
           </span>
           <span className="hero-revisao-sub">
-            {pasta ? "Nenhuma revisão pendente nesta pasta." : "Nenhuma pasta tem revisões pendentes agora."}
+            {temIngles ? "Falta só o inglês, logo abaixo."
+              : pasta ? "Nenhuma revisão pendente nesta pasta." : "Nenhuma pasta tem revisões pendentes agora."}
           </span>
         </div>
       </div>
@@ -1520,6 +1546,33 @@ function HeroRevisaoGlobal({ total, aoEstudarTudo, pasta = null, porSessao = 15,
       <button className="botao-principal hero-revisao-botao" onClick={aoEstudarTudo}>
         {pasta ? "Estudar Pasta" : "Estudar Tudo"}
       </button>
+    </div>
+  );
+}
+
+/** Entrada própria do inglês: um item por deck de vocabulário com
+ *  palavras vencidas. Abre a revisão de vocabulário daquele deck. */
+function HeroIngles({ itens, aoRevisar }) {
+  if (!itens.length) return null;
+  return (
+    <div className="hero-ingles">
+      {itens.map(({ deck, pendentes }) => (
+        <div key={deck.id} className="hero-ingles-item">
+          <span className="hero-ingles-icone" aria-hidden="true">🇬🇧</span>
+          <div className="hero-revisao-texto">
+            <span className="hero-revisao-titulo">
+              Inglês{itens.length > 1 ? ` — ${deck.title}` : ""}
+              <span className="hero-revisao-contador">{pendentes}</span>
+            </span>
+            <span className="hero-revisao-sub">
+              {pendentes} palavra{pendentes !== 1 ? "s" : ""} esperando revisão
+            </span>
+          </div>
+          <button className="hero-ingles-botao" onClick={() => aoRevisar(deck)}>
+            Revisar inglês
+          </button>
+        </div>
+      ))}
     </div>
   );
 }

@@ -173,3 +173,21 @@ def test_endpoint_inclui_card_vencendo_mais_tarde_hoje_no_fuso_do_usuario(client
     assert r.status_code == 200
     ids = [c["card_id"] for c in r.json()]
     assert card.id in ids
+
+
+def test_revisao_geral_deixa_o_ingles_de_fora(client, db_session):
+    """Deck de vocabulário tem revisão própria (revelar/escrever/ouvir); na
+    Revisão Geral, de múltipla escolha, ele não entra -- nem no Estudar
+    Pasta (pedido do usuário em 2026-12-26)."""
+    auth, user = _registrar_e_logar(client, db_session, "study_service_ingles@estalo.dev")
+    pasta = FolderFactory(owner=user, name="Inglês")
+    db_session.commit()
+    _deck_com_card_vencido(db_session, user, folder=pasta)
+    ingles = DeckFactory(owner=user, folder=pasta, formato="vocabulario")
+    card = CardFactory(deck=ingles)
+    ReviewFactory(user=user, card=card, due_date=datetime.utcnow() - timedelta(days=1))
+
+    geral = client.get("/study/global-reviews", headers=auth).json()
+    da_pasta = client.get(f"/study/global-reviews?folder_id={pasta.id}", headers=auth).json()
+    assert [c["card_id"] for c in geral] != [] and card.id not in [c["card_id"] for c in geral]
+    assert len(da_pasta) == 1 and da_pasta[0]["card_id"] != card.id
