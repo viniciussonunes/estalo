@@ -59,8 +59,9 @@ INSTRUCOES = (
 )
 # Mudou a voz, a instrução ou o formato? Sobe a versão: os áudios antigos
 # deixam de ser achados e cada explicação é gerada de novo.
-# v1 = só a OpenAI; v2 = Gemini primeiro; v3 = com as marcas dos parágrafos.
-VERSAO = 3
+# v1 = só a OpenAI; v2 = Gemini primeiro; v3 = marcas dos parágrafos;
+# v4 = marcas das frases também (destaque palavra por palavra).
+VERSAO = 4
 # Explicação do tutor tem ~500-1500 caracteres. O teto segura a conta
 # (e o tempo de geração dentro dos 60 s da função) se vier algo enorme.
 LIMITE_CHARS = 4000
@@ -80,6 +81,8 @@ PRAZO_OPENAI_S = 20
 JANELA_S = 1.5
 QUADRO_S = 0.02
 PAUSA_MIN_S = 0.12
+# Depois de vírgula a respiração é mais curta (medido: 80-100 ms na Kore).
+PAUSA_MIN_VIRGULA_S = 0.08
 SILENCIO_RELATIVO = 0.15
 FOLGA_ANTES_S = 0.08
 
@@ -150,11 +153,23 @@ def _quadros_silenciosos(pcm: bytes, taxa: int) -> list[bool]:
     return [r < limite for r in rms]
 
 
-def ajustar_a_pausa(silencio_q: list[bool], estimado_s: float) -> float:
+def ajustar_a_pausa(silencio_q: list[bool], estimado_s: float, janela_s: float = JANELA_S,
+                    mais_perto: bool = False, depois_de: float = -1.0) -> float:
     """Leva a marca estimada pro fim da pausa mais longa por perto (empate:
-    a mais próxima). Sem pausa na janela, fica a estimativa."""
-    ini = max(0, int((estimado_s - JANELA_S) / QUADRO_S))
-    fim = min(len(silencio_q), int((estimado_s + JANELA_S) / QUADRO_S) + 1)
+    a mais próxima) -- ou, com mais_perto, da pausa mais próxima. Sem pausa
+    na janela, fica a estimativa.
+
+    Fim de frase e troca de parágrafo: a pausa é a mais longa das redondezas.
+    Depois de vírgula, não: duas vírgulas seguidas ("conformidade: por
+    exemplo,") têm pausas parecidas e a mais longa pode ser a da outra.
+
+    `depois_de`: a marca anterior; pausa que termina antes dela não serve."""
+    ini = max(0, int((estimado_s - janela_s) / QUADRO_S))
+    fim = min(len(silencio_q), int((estimado_s + janela_s) / QUADRO_S) + 1)
+    # Janela começando no meio de uma pausa: a pausa conta inteira.
+    while 0 < ini < len(silencio_q) and silencio_q[ini] and silencio_q[ini - 1]:
+        ini -= 1
+    minimo = PAUSA_MIN_VIRGULA_S if mais_perto else PAUSA_MIN_S
     melhor = None
     i = ini
     while i < fim:
@@ -163,9 +178,9 @@ def ajustar_a_pausa(silencio_q: list[bool], estimado_s: float) -> float:
             while j < len(silencio_q) and silencio_q[j]:
                 j += 1
             dur = (j - i) * QUADRO_S
-            if dur >= PAUSA_MIN_S:
-                volta = j * QUADRO_S
-                chave = (round(dur, 3), -abs(volta - estimado_s))
+            volta = j * QUADRO_S
+            if dur >= minimo and abs(volta - estimado_s) <= janela_s and volta - FOLGA_ANTES_S > depois_de + 0.05:
+                chave = (-abs(volta - estimado_s),) if mais_perto else (round(dur, 3), -abs(volta - estimado_s))
                 if melhor is None or chave > melhor[0]:
                     melhor = (chave, volta)
             i = j
@@ -176,8 +191,40 @@ def ajustar_a_pausa(silencio_q: list[bool], estimado_s: float) -> float:
     return max(0.0, melhor[1] - FOLGA_ANTES_S)
 
 
-def _montar(grupos, gravados: list[tuple[bytes, int]], n_paragrafos: int) -> tuple[bytes, int, list[float]]:
-    """Emenda os trechos e calcula onde cada parágrafo começa, em segundos."""
+# Onde a voz respira: fim de frase e também vírgula, ponto e vírgula e
+# dois-pontos. Cada pedaço desses ganha a sua marca, ajustada à pausa real;
+# medido na Kore, só pelo tamanho do texto a palavra depois da vírgula
+# errava até 0,7 s.
+FIM_DE_FRASE = re.compile(r"(?<=[.!?…,;:])\s+")
+
+
+def _frases(g) -> list[tuple[int, int, bool, bool]]:
+    """Os pedaços de fala de um trecho: (posição no texto do trecho,
+    parágrafo, começa_o_parágrafo, vem_depois_de_vírgula). O app quebra do
+    mesmo jeito: depois de . ! ? … , ; ou : seguido de espaço."""
+    saida, pos = [], 0
+    for par, t, comeca in g:
+        partes = FIM_DE_FRASE.split(t)
+        de = 0
+        for k, frase in enumerate(partes):
+            onde = t.index(frase, de)
+            de = onde + len(frase)
+            if frase.strip():
+                virgula = k > 0 and partes[k - 1].rstrip()[-1:] in ",;:"
+                saida.append((pos + onde, par, comeca and k == 0, virgula))
+        pos += len(t) + 1
+    return saida
+
+
+def _montar(grupos, gravados: list[tuple[bytes, int]], n_paragrafos: int) -> tuple[bytes, int, list[float], list[float]]:
+    """Emenda os trechos e calcula onde cada parágrafo e cada frase começa,
+    em segundos.
+
+    O início de cada trecho é exato. Dentro dele, cada frase é estimada pelo
+    tamanho do texto e ajustada à pausa da respiração por perto. A janela de
+    busca é menor que a distância até a frase vizinha, pra uma frase curta
+    não pular pra pausa da outra; e as marcas nunca andam pra trás.
+    """
     taxas = {taxa for _, taxa in gravados}
     if len(taxas) != 1:
         # Trechos com taxas diferentes: emendar tocaria um deles na
@@ -186,27 +233,38 @@ def _montar(grupos, gravados: list[tuple[bytes, int]], n_paragrafos: int) -> tup
     taxa = taxas.pop()
     pausa = silencio(PAUSA_ENTRE_TRECHOS_S, taxa)
     marcas = [0.0] * n_paragrafos
+    frases: list[float] = []
     pcm = b""
     for g, (parte, _) in zip(grupos, gravados):
         if pcm:
             pcm += pausa
         inicio = len(pcm) / 2 / taxa
         dur = len(parte) / 2 / taxa
-        texto = "\n".join(t for _, t, _ in g)
-        silencio_q = None
-        pos = 0
-        for k, (par, t, comeca) in enumerate(g):
+        total = max(1, len("\n".join(t for _, t, _ in g)))
+        lista = _frases(g)
+        silencio_q = _quadros_silenciosos(parte, taxa) if len(lista) > 1 else []
+        anterior, pos_anterior = 0.0, 0
+        for k, (pos, par, comeca, virgula) in enumerate(lista):
+            if k == 0:
+                t = 0.0
+            else:
+                # Estima a partir da marca anterior JÁ ajustada, no ritmo
+                # do que falta: o erro de um pedaço não passa pro próximo.
+                ritmo = (dur - anterior) / max(1, total - pos_anterior)
+                estimado = anterior + (pos - pos_anterior) * ritmo
+                # A janela não alcança a pausa do PRÓXIMO pedaço; pra trás,
+                # quem segura é a marca anterior (depois_de).
+                janela = JANELA_S
+                if k + 1 < len(lista):
+                    janela = min(JANELA_S, (0.6 if virgula else 0.45) * (lista[k + 1][0] - pos) * ritmo)
+                t = max(anterior + 0.05, ajustar_a_pausa(silencio_q, estimado, janela,
+                                                         mais_perto=virgula, depois_de=anterior))
+            anterior, pos_anterior = t, pos
+            frases.append(round(inicio + t, 2))
             if comeca:
-                if k == 0:
-                    marcas[par] = round(inicio, 2)
-                else:
-                    if silencio_q is None:
-                        silencio_q = _quadros_silenciosos(parte, taxa)
-                    estimado = pos / max(1, len(texto)) * dur
-                    marcas[par] = round(inicio + ajustar_a_pausa(silencio_q, estimado), 2)
-            pos += len(t) + 1
+                marcas[par] = round(inicio + t, 2)
         pcm += parte
-    return pcm, taxa, marcas
+    return pcm, taxa, marcas, frases
 
 
 # --------------------------------------------------------- ID3 com marcas
@@ -215,16 +273,16 @@ def _syncsafe(n: int) -> bytes:
     return bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
 
 
-def com_marcas(mp3: bytes, marcas: list[float]) -> bytes:
-    """Põe as marcas num quadro ID3v2.3 TXXX na frente do MP3. Tocadores
-    pulam o ID3; quem lê é marcas_do()."""
+def com_marcas(mp3: bytes, marcas: dict) -> bytes:
+    """Põe as marcas ({"p": parágrafos, "f": frases}) num quadro ID3v2.3
+    TXXX na frente do MP3. Tocadores pulam o ID3; quem lê é marcas_do()."""
     valor = json.dumps(marcas, separators=(",", ":")).encode("ascii")
     corpo = b"\x00" + ID3_DESCRICAO + b"\x00" + valor
     quadro = b"TXXX" + len(corpo).to_bytes(4, "big") + b"\x00\x00" + corpo
     return b"ID3\x03\x00\x00" + _syncsafe(len(quadro)) + quadro + mp3
 
 
-def marcas_do(mp3: bytes) -> list[float] | None:
+def marcas_do(mp3: bytes) -> dict | None:
     if len(mp3) < 10 or mp3[:3] != b"ID3":
         return None
     tam = (mp3[6] << 21) | (mp3[7] << 14) | (mp3[8] << 7) | mp3[9]
@@ -234,8 +292,12 @@ def marcas_do(mp3: bytes) -> list[float] | None:
         corpo = mp3[pos + 10:pos + 10 + t]
         if nome == b"TXXX" and corpo[1:].startswith(ID3_DESCRICAO + b"\x00"):
             try:
-                return [float(x) for x in json.loads(corpo[2 + len(ID3_DESCRICAO):])]
-            except (ValueError, TypeError):
+                dados = json.loads(corpo[2 + len(ID3_DESCRICAO):])
+                if isinstance(dados, list):          # v3: só os parágrafos
+                    return {"p": [float(x) for x in dados], "f": None}
+                return {"p": [float(x) for x in dados["p"]],
+                        "f": [float(x) for x in dados["f"]] if dados.get("f") else None}
+            except (ValueError, TypeError, KeyError):
                 return None
         if t <= 0:
             break
@@ -283,7 +345,7 @@ def _gravar(textos: list[str], um_trecho) -> list[tuple[bytes, int]]:
         return list(ex.map(um_trecho, textos))
 
 
-def _gerar(texto: str) -> tuple[bytes, list[float]]:
+def _gerar(texto: str) -> tuple[bytes, dict]:
     """(MP3 com as marcas dentro, marcas). Gemini (Kore) primeiro; se ela
     falhar, a explicação INTEIRA vai pra OpenAI (nova) -- nunca mistura as
     duas vozes no mesmo áudio."""
@@ -294,17 +356,18 @@ def _gerar(texto: str) -> tuple[bytes, list[float]]:
         if not settings.GEMINI_API_KEY:
             raise TTSError("Voz da Gemini não configurada")
         prazo = time.monotonic() + PRAZO_GEMINI_S
-        pcm, taxa, marcas = _montar(grupos, _gravar(textos, lambda t: _trecho_gemini(t, prazo)), len(paragrafos))
+        pcm, taxa, marcas, frases = _montar(grupos, _gravar(textos, lambda t: _trecho_gemini(t, prazo)), len(paragrafos))
     except TTSError as e:
         print(f"[tutor_voz] gemini falhou, indo pra reserva: {e!r}")
         try:
             if not settings.OPENAI_API_KEY:
                 raise TTSError("Voz da OpenAI não configurada")
-            pcm, taxa, marcas = _montar(grupos, _gravar(textos, _trecho_openai), len(paragrafos))
+            pcm, taxa, marcas, frases = _montar(grupos, _gravar(textos, _trecho_openai), len(paragrafos))
         except TTSError as e2:
             sentry_sdk.capture_message(f"tutor_voz: sem voz -- {e} | {e2}", level="error")
             raise TTSError(f"Sem voz agora. {e} | {e2}") from e2
-    return com_marcas(audio_storage.codificar_mp3(pcm, taxa), marcas), marcas
+    tudo = {"p": marcas, "f": frases}
+    return com_marcas(audio_storage.codificar_mp3(pcm, taxa), tudo), tudo
 
 
 def normalizar(texto: str) -> str:
@@ -313,9 +376,9 @@ def normalizar(texto: str) -> str:
     return "\n".join(b for b in blocos if b)
 
 
-def voz_do_tutor(texto: str, user_id: int, db: Session) -> tuple[bytes, list[float] | None]:
-    """(MP3, onde cada parágrafo começa em segundos). Pode lançar TTSError
-    ou QuotaExceededError."""
+def voz_do_tutor(texto: str, user_id: int, db: Session) -> tuple[bytes, dict | None]:
+    """(MP3, {"p": onde cada parágrafo começa, "f": onde cada frase começa},
+    em segundos). Pode lançar TTSError ou QuotaExceededError."""
     texto = normalizar(texto)[:LIMITE_CHARS]
     if not texto:
         raise ValueError("Texto vazio")

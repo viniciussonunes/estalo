@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { api } from "../api.js";
 import { estaOnline } from "../conexao.js";
+import { frasesDe, palavraNoTempo, palavrasDosBlocos, pintar, temposDasPalavras } from "./palavrasFaladas.js";
 
 /**
  * Explicação do tutor (markdown) que se ouve em voz alta.
@@ -32,9 +33,20 @@ const baixados = new Map();
 // O texto de um parágrafo como vai pro servidor: uma linha, espaços únicos.
 const textoDe = (el) => el.textContent.replace(/\s+/g, " ").trim();
 
-function lerMarcas(cabecalhos, n) {
-  const m = (cabecalhos?.get?.("X-Marcas") || "").split(",").map(Number);
-  return m.length === n && m.every((x) => Number.isFinite(x)) ? m : null;
+function lerMarcas(cabecalhos, n, nome = "X-Marcas") {
+  const bruto = cabecalhos?.get?.(nome);
+  if (!bruto) return null;
+  const m = bruto.split(",").map(Number);
+  return (n == null || m.length === n) && m.every((x) => Number.isFinite(x)) ? m : null;
+}
+
+// Pai que rola (o modal do tutor), pra seguir a palavra falada na tela.
+function paiQueRola(el) {
+  for (let p = el?.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return null;
 }
 
 function velocidadeSalva() {
@@ -66,6 +78,12 @@ export default function TutorConteudo({ texto }) {
   const velRef = useRef(velocidade);
   velRef.current = velocidade;
   const modo = useRef(null);   // "mp3" | "aparelho"
+  // Palavra por palavra: as palavras (com Range), quando cada uma começa,
+  // qual está acesa, e se a tela segue a voz (para quando a pessoa rola).
+  const palavrasRef = useRef([]);
+  const temposRef = useRef([]);
+  const acesa = useRef(-1);
+  const seguir = useRef(true);
 
   function mudarFaixa(f) { faixaRef.current = f; setFaixa(f); }
 
@@ -83,6 +101,22 @@ export default function TutorConteudo({ texto }) {
     if (f && f.atual !== i) mudarFaixa({ ...f, atual: i });
   }
 
+  function acender(i) {
+    if (i === acesa.current) return;
+    acesa.current = i;
+    const p = palavrasRef.current[i];
+    pintar(p?.range || null);
+    if (!p || !seguir.current) return;
+    const pai = paiQueRola(caixaRef.current);
+    const r = p.range.getBoundingClientRect();
+    const area = pai ? pai.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    // Fora da área visível (a barra de baixo come ~90 px): centraliza.
+    if (r.top < area.top + 40 || r.bottom > area.bottom - 90) {
+      const alvo = (pai ? pai.scrollTop : window.scrollY) + r.top - area.top - (area.bottom - area.top) / 3;
+      (pai || window).scrollTo({ top: alvo, behavior: "smooth" });
+    }
+  }
+
   function calar() {
     geracao.current++;
     if (temVoz) window.speechSynthesis.cancel();
@@ -92,6 +126,8 @@ export default function TutorConteudo({ texto }) {
   function fechar() {
     calar();
     marcar(-1);
+    acesa.current = -1;
+    pintar(null);
     mudarFaixa(null);
     setEstado("parado");
   }
@@ -100,6 +136,7 @@ export default function TutorConteudo({ texto }) {
   function falarNoAparelho(blocos, de, ate, minha) {
     if (!temVoz) { fechar(); setAviso("Não foi possível ouvir agora."); return; }
     modo.current = "aparelho";
+    palavrasRef.current = palavrasDosBlocos(blocos);
     const voz = vozPortugues();
     setEstado("lendo");
     const falar = (i) => {
@@ -111,6 +148,13 @@ export default function TutorConteudo({ texto }) {
       if (voz) fala.voice = voz;
       fala.rate = velRef.current;
       fala.onend = () => falar(i + 1);
+      // A voz do aparelho avisa cada palavra: aqui o destaque é exato.
+      const doBloco = palavrasRef.current.map((p, k) => [p, k]).filter(([p]) => p.bloco === i);
+      fala.onboundary = (ev) => {
+        if (minha !== geracao.current || (ev.name && ev.name !== "word")) return;
+        const achada = doBloco.filter(([p]) => p.pos <= ev.charIndex).at(-1);
+        if (achada) acender(achada[1]);
+      };
       fala.onerror = () => { if (minha === geracao.current) fechar(); };
       window.speechSynthesis.speak(fala);
     };
@@ -119,7 +163,7 @@ export default function TutorConteudo({ texto }) {
   }
 
   // ---- MP3: um arquivo só; cada parágrafo começa na sua marca ----
-  async function tocarMp3({ url, marcas }, blocos, de, ate, minha) {
+  async function tocarMp3({ url, marcas, frases }, blocos, de, ate, minha) {
     const a = audioRef.current;
     modo.current = "mp3";
     if (a.src !== url) a.src = url;
@@ -153,8 +197,25 @@ export default function TutorConteudo({ texto }) {
       a.onerror = () => { if (minha === geracao.current) falarNoAparelho(blocos, de, ate, minha); };
     }
     if (minha !== geracao.current) return;
+    // Palavra por palavra: frase a frase se o servidor mandou onde cada
+    // frase começa; senão, parágrafo a parágrafo.
+    const palavras = palavrasDosBlocos(blocos);
+    let unidades = frasesDe(palavras);
+    let iniciosU = frases;
+    if (!frases || frases.length !== unidades.length) {
+      unidades = blocos.map((_, b) => palavras.map((p, k) => [p, k]).filter(([p]) => p.bloco === b).map(([, k]) => k));
+      iniciosU = inicios();
+    }
+    palavrasRef.current = palavras;
+    temposRef.current = temposDasPalavras(palavras, unidades, iniciosU, a.duration);
+    const acompanhar = () => {
+      if (minha !== geracao.current) return;
+      if (!a.paused) acender(palavraNoTempo(temposRef.current, a.currentTime));
+      requestAnimationFrame(acompanhar);
+    };
     a.currentTime = inicios()[de];
     marcar(de);
+    requestAnimationFrame(acompanhar);
     setEstado("lendo");
     await a.play();
     a.playbackRate = velRef.current;
@@ -166,6 +227,7 @@ export default function TutorConteudo({ texto }) {
     calar();
     const minha = ++geracao.current;
     setAviso("");
+    seguir.current = true;
     setTotal(blocos.length);
     mudarFaixa({ de, ate, atual: de, tudo });
     marcar(de);
@@ -180,6 +242,7 @@ export default function TutorConteudo({ texto }) {
         audio = {
           url: URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" })),
           marcas: lerMarcas(cabecalhos, blocos.length),
+          frases: lerMarcas(cabecalhos, null, "X-Frases"),
         };
         baixados.set(chave, audio);
       } catch {
@@ -204,6 +267,7 @@ export default function TutorConteudo({ texto }) {
   function continuar() {
     const f = faixaRef.current;
     if (estado !== "pausado" || !f) return;
+    seguir.current = true;
     if (modo.current === "mp3") {
       audioRef.current.playbackRate = velRef.current;
       audioRef.current.play().then(() => setEstado("lendo")).catch(() => tocar(f.atual, f.ate));
@@ -238,11 +302,21 @@ export default function TutorConteudo({ texto }) {
     }
   }
 
+  // Rolou a tela com o dedo: para de seguir a voz até o próximo toque.
+  useEffect(() => {
+    const pai = paiQueRola(caixaRef.current) || window;
+    const largar = () => { seguir.current = false; };
+    pai.addEventListener("touchmove", largar, { passive: true });
+    pai.addEventListener("wheel", largar, { passive: true });
+    return () => { pai.removeEventListener("touchmove", largar); pai.removeEventListener("wheel", largar); };
+  }, [texto]);
+
   // Texto novo ou tela fechada: para de falar.
   useEffect(() => () => {
     geracao.current++;
     if (temVoz) window.speechSynthesis.cancel();
     audioRef.current?.pause();
+    pintar(null);
   }, [texto]);
 
   const ativo = estado !== "parado" && faixa;

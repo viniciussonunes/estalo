@@ -10,7 +10,10 @@
  *     por linha, baixada uma vez por texto; sem marcas, estima pelo texto;
  *   - velocidade 1x / 1,25x / 1,5x, muda na hora e fica lembrada;
  *   - servidor fora: cai na voz do aparelho, na mesma velocidade;
- *   - fechar enquanto prepara não toca depois; fechar o tutor cala.
+ *   - fechar enquanto prepara não toca depois; fechar o tutor cala;
+ *   - a palavra falada fica acesa (CSS Custom Highlight), pelo tempo do
+ *     pedaço de fala que o servidor marcou (X-Frases), ou pelo aviso de
+ *     palavra da voz do aparelho.
  *
  * Não depende do backend: a API é simulada aqui. O player de áudio e a voz
  * do aparelho são gravadores falsos.
@@ -102,16 +105,20 @@ async function aparelhoFalso(page, { semVoz = false } = {}) {
     s.speak = (u) => { window.__falas.push({ texto: u.text, rate: Math.round(u.rate * 100) / 100 }); window.__fala = u; };
     s.cancel = () => {};
     window.__fimDaFala = () => window.__fala.onend?.();
+    window.__fronteira = (i) => window.__fala.onboundary?.({ name: "word", charIndex: i });
   }, semVoz);
 }
 
-function servidor({ falha = false, atraso = 0, marcas = MARCAS } = {}) {
+function servidor({ falha = false, atraso = 0, marcas = MARCAS, frases = MARCAS } = {}) {
   const pedidos = [];
   const voz = async (route, req) => {
     pedidos.push(req.postDataJSON());
     if (atraso) await new Promise((r) => setTimeout(r, atraso));
     if (falha) return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "IA fora" }) });
-    const headers = marcas ? { "X-Marcas": marcas, "Access-Control-Expose-Headers": "X-Marcas" } : {};
+    const headers = {};
+    if (marcas) headers["X-Marcas"] = marcas;
+    if (frases) headers["X-Frases"] = frases;
+    headers["Access-Control-Expose-Headers"] = "X-Marcas, X-Frases";
     return route.fulfill({ status: 200, contentType: "audio/mpeg", headers, body: Buffer.from("ID3-mp3-falso") });
   };
   return { voz, pedidos };
@@ -254,4 +261,60 @@ test("tutor: sem voz no aparelho, a voz do servidor toca do mesmo jeito", async 
   await abrirTutor(page, servidor().voz);
   await paragrafo(page, "Último parágrafo.").click();
   await expect.poll(async () => (await tocou(page)).at(-1)?.t).toBe(6);
+});
+
+const acesa = (page) => page.evaluate(() => {
+  const h = CSS.highlights.get("tutor-palavra");
+  return h ? [...h][0].toString() : null;
+});
+
+test("tutor: a palavra falada fica acesa e anda com o áudio", async ({ page }) => {
+  await aparelhoFalso(page);
+  await abrirTutor(page, servidor().voz);
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  // 1º pedaço vai de 0 a 2,5 s; fala até ~2,15 s, repartida pelo tamanho
+  // das palavras: Intune (0), gerencia (~0,5), dispositivos. (~1,15).
+  await page.evaluate(() => window.__andar(0.1));
+  await expect.poll(() => acesa(page)).toBe("Intune");
+  await page.evaluate(() => window.__andar(0.7));
+  await expect.poll(() => acesa(page)).toBe("gerencia");
+  await page.evaluate(() => window.__andar(1.5));
+  await expect.poll(() => acesa(page)).toBe("dispositivos.");
+  // Próximo pedaço começa na marca do servidor.
+  await page.evaluate(() => window.__andar(4.05));
+  await expect.poll(() => acesa(page)).toBe("Item");
+  // Último pedaço: 6 a 10 s; "parágrafo." começa em ~7,4 s.
+  await page.evaluate(() => window.__andar(6.9));
+  await expect.poll(() => acesa(page)).toBe("Último");
+  await page.evaluate(() => window.__andar(8));
+  await expect.poll(() => acesa(page)).toBe("parágrafo.");
+  // Pausou: a palavra continua acesa.
+  await barra(page).getByRole("button", { name: "Pausar" }).click();
+  expect(await acesa(page)).toBe("parágrafo.");
+  // Fechou: apaga.
+  await barra(page).getByRole("button", { name: "Fechar a voz" }).click();
+  await expect.poll(() => acesa(page)).toBe(null);
+});
+
+test("tutor: sem as marcas de frase, a palavra acesa segue os parágrafos", async ({ page }) => {
+  await aparelhoFalso(page);
+  await abrirTutor(page, servidor({ frases: null }).voz);
+  await paragrafo(page, "Item dois").click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await page.evaluate(() => window.__andar(4.05));
+  await expect.poll(() => acesa(page)).toBe("Item");
+  await page.evaluate(() => window.__andar(5.2));
+  await expect.poll(() => acesa(page)).toBe("dois");
+});
+
+test("tutor: na voz do aparelho, acende a palavra que ela avisa", async ({ page }) => {
+  await aparelhoFalso(page);
+  await abrirTutor(page, servidor({ falha: true }).voz);
+  await paragrafo(page, "Item dois").click();
+  await expect.poll(() => page.evaluate(() => window.__falas.length)).toBe(1);
+  await page.evaluate(() => window.__fronteira(0));
+  await expect.poll(() => acesa(page)).toBe("Item");
+  await page.evaluate(() => window.__fronteira(5));
+  await expect.poll(() => acesa(page)).toBe("dois");
 });

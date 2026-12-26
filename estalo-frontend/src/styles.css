@@ -4175,3 +4175,4 @@ kbd {
 .tutor-player-info { flex: 1; font-size: .85rem; color: var(--tinta); }
 .tutor-player-fechar { width: 2.2rem; height: 2.2rem; flex: none; border: 0; border-radius: 50%;
   background: none; color: var(--tinta-suave); font-size: 1rem; cursor: pointer; }
+::highlight(tutor-palavra) { background-color: var(--violeta); color: #fff; }

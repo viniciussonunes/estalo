@@ -29,6 +29,9 @@ def voz(pedido: PedidoVoz, db: Session = Depends(get_db), user_id: int = Depends
     # Mesmo texto, mesmo áudio: o aparelho pode guardar.
     cabecalhos = {"Cache-Control": "private, max-age=2592000"}
     if marcas:
-        # Onde cada parágrafo (cada linha do texto) começa, em segundos.
-        cabecalhos["X-Marcas"] = ",".join(f"{m:g}" for m in marcas)
+        # Onde cada parágrafo (cada linha do texto) e cada frase começa, em
+        # segundos.
+        cabecalhos["X-Marcas"] = ",".join(f"{m:g}" for m in marcas["p"])
+        if marcas.get("f"):
+            cabecalhos["X-Frases"] = ",".join(f"{m:g}" for m in marcas["f"])
     return Response(mp3, media_type="audio/mpeg", headers=cabecalhos)
