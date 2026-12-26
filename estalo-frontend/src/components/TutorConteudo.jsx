@@ -6,8 +6,9 @@ import { estaOnline } from "../conexao.js";
 /**
  * Explicação do tutor (markdown) que se ouve em voz alta.
  *
- * Tocar num parágrafo fala SÓ aquele parágrafo e para (pedido do usuário,
- * 2026-12-23: "tocar com o dedo no trecho e ele automaticamente já falar").
+ * Tocar num parágrafo começa a ler DALI e segue até o fim (pedido do usuário,
+ * 2026-12-23: "tocar com o dedo no trecho e ele automaticamente já falar";
+ * 2026-12-26: "quando terminar um parágrafo, pular para o próximo").
  * "Ouvir tudo" lê do começo ao fim. Enquanto toca, uma barra no pé tem
  * pausar/continuar e fechar; tocar de novo no mesmo parágrafo também pausa.
  *
@@ -159,14 +160,14 @@ export default function TutorConteudo({ texto }) {
     a.playbackRate = velRef.current;
   }
 
-  async function tocar(de, ate) {
+  async function tocar(de, ate, tudo = false) {
     const blocos = blocosDoTexto();
     if (!blocos.length) return;
     calar();
     const minha = ++geracao.current;
     setAviso("");
     setTotal(blocos.length);
-    mudarFaixa({ de, ate, atual: de });
+    mudarFaixa({ de, ate, atual: de, tudo });
     marcar(de);
     // Criado no toque: o navegador só deixa tocar som pedido por um toque.
     if (!audioRef.current) audioRef.current = new Audio();
@@ -222,7 +223,7 @@ export default function TutorConteudo({ texto }) {
     const f = faixaRef.current;
     if (f && f.atual === i && estado === "lendo") return pausar();
     if (f && f.atual === i && estado === "pausado") return continuar();
-    tocar(i, i);
+    tocar(i, blocos.length - 1);
   }
 
   function mudarVelocidade(v) {
@@ -245,12 +246,12 @@ export default function TutorConteudo({ texto }) {
   }, [texto]);
 
   const ativo = estado !== "parado" && faixa;
-  const tudo = faixa && (faixa.de !== faixa.ate || total === 1);
+  const tudo = faixa?.tudo;
 
   return (
     <div className="tutor-voz">
       <div className="tutor-ouvir-barra">
-        <button type="button" className="tutor-ouvir" onClick={() => tocar(0, blocosDoTexto().length - 1)}>
+        <button type="button" className="tutor-ouvir" onClick={() => tocar(0, blocosDoTexto().length - 1, true)}>
           🔊 Ouvir tudo
         </button>
         <div className="tutor-velocidade" role="group" aria-label="Velocidade da voz">
@@ -261,7 +262,7 @@ export default function TutorConteudo({ texto }) {
           ))}
         </div>
       </div>
-      <p className="tutor-ouvir-dica">ou toque num parágrafo para ouvir só ele</p>
+      <p className="tutor-ouvir-dica">ou toque num parágrafo para ouvir a partir dele</p>
       {aviso && <p className="tutor-ouvir-aviso">{aviso}</p>}
       <div className="tutor-conteudo tutor-tocavel" ref={caixaRef} onClick={tocouNoTexto}>
         <ReactMarkdown>{texto}</ReactMarkdown>

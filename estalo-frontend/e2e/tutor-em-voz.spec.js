@@ -2,8 +2,8 @@
  * Ouvir a explicação do tutor em voz alta.
  *
  * O que estes testes seguram (ver components/TutorConteudo.jsx):
- *   - tocar num parágrafo fala SÓ ele, do segundo que o servidor marcou
- *     (X-Marcas) até o começo do próximo, e para;
+ *   - tocar num parágrafo começa a ler do segundo que o servidor marcou
+ *     (X-Marcas) e segue pelos próximos até o fim;
  *   - "Ouvir tudo" lê do começo ao fim; a barra diz "Ouvindo tudo";
  *   - pausar/continuar pela barra ou tocando de novo no mesmo parágrafo;
  *   - a voz vem do POST /tutor/voz com o texto sem markdown, um parágrafo
@@ -127,7 +127,7 @@ const tocou = (page) => page.evaluate(() => window.__tocou);
 const paragrafo = (page, texto) => page.locator(".tutor-conteudo").getByText(texto, { exact: true });
 const barra = (page) => page.getByRole("region", { name: "Controle da voz" });
 
-test("tutor: tocar num parágrafo fala só ele, da marca do servidor até o próximo", async ({ page }) => {
+test("tutor: tocar num parágrafo lê dali, da marca do servidor, e segue pro próximo", async ({ page }) => {
   await aparelhoFalso(page);
   const srv = servidor();
   await abrirTutor(page, srv.voz);
@@ -138,8 +138,13 @@ test("tutor: tocar num parágrafo fala só ele, da marca do servidor até o pró
   await expect(barra(page)).toContainText("Parágrafo 3 de 4");
   await page.evaluate(() => window.__andar(5.5));
   await expect(page.locator(".tutor-lendo")).toHaveText("Item dois");
-  // Chegou no começo do próximo parágrafo: para sozinho.
+  // Chegou no começo do próximo parágrafo: segue nele.
   await page.evaluate(() => window.__andar(6.1));
+  await expect(page.locator(".tutor-lendo")).toHaveText("Último parágrafo.");
+  await expect(barra(page)).toContainText("Parágrafo 4 de 4");
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(false);
+  // Acabou o último: para.
+  await page.evaluate(() => window.__acabar());
   await expect(barra(page)).toHaveCount(0);
   await expect(page.locator(".tutor-lendo")).toHaveCount(0);
   expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
@@ -209,7 +214,7 @@ test("tutor: velocidade muda na hora, fica lembrada e vale ao tocar de novo", as
   await expect.poll(async () => (await tocou(page)).at(-1).rate).toBe(1.25);
 });
 
-test("tutor: servidor fora cai na voz do aparelho, só no parágrafo tocado", async ({ page }) => {
+test("tutor: servidor fora cai na voz do aparelho, a partir do parágrafo tocado", async ({ page }) => {
   await aparelhoFalso(page);
   await abrirTutor(page, servidor({ falha: true }).voz);
   await page.getByRole("button", { name: "1,25x" }).click();
@@ -218,8 +223,11 @@ test("tutor: servidor fora cai na voz do aparelho, só no parágrafo tocado", as
   await expect.poll(() => page.evaluate(() => window.__falas)).toEqual([{ texto: "Item um", rate: 1.25 }]);
   await expect(page.locator(".tutor-lendo")).toHaveText("Item um");
   await page.evaluate(() => window.__fimDaFala());
+  await expect(page.locator(".tutor-lendo")).toHaveText("Item dois");
+  await page.evaluate(() => window.__fimDaFala());
+  await page.evaluate(() => window.__fimDaFala());
   await expect(barra(page)).toHaveCount(0);
-  expect(await page.evaluate(() => window.__falas)).toHaveLength(1);
+  expect((await page.evaluate(() => window.__falas)).map((f) => f.texto)).toEqual(["Item um", "Item dois", "Último parágrafo."]);
   expect(await tocou(page)).toHaveLength(0);
 });
 
