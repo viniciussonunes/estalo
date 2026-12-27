@@ -121,7 +121,7 @@ test.describe("Área da conta", () => {
     await page.getByRole("button", { name: /Sua conta/ }).click();
     await expect(page.getByRole("button", { name: "Trocar senha" })).toBeVisible();
     await expect(page.locator(".conta-acao").filter({ hasText: "Senha" }).first())
-      .toContainText("Não existe recuperação de senha");
+      .toContainText("você cria outra pelo seu email");
   });
 
   test("sem nada baixado, explica como baixar", async ({ page }) => {

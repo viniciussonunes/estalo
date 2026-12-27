@@ -336,6 +336,46 @@ body {
 .botao-principal.perigo { background: var(--perigo); }
 .botao-principal.perigo:hover:not(:disabled) { background: #dc2626; }
 
+/* ---------- Código por email (senha esquecida, confirmar email) ---------- */
+.botao-texto.auth-link { display: block; width: 100%; min-height: 44px; margin-top: 0.4rem; color: var(--violeta); font-weight: 500; }
+.auth-titulo { font-family: "Fraunces", serif; font-weight: 600; font-size: 1.45rem; line-height: 1.2; margin-bottom: 0.5rem; }
+.auth-texto { font-size: 0.93rem; line-height: 1.5; color: var(--tinta-suave); margin-bottom: 1.1rem; }
+.auth-texto b { color: var(--tinta); font-weight: 600; overflow-wrap: anywhere; }
+.campo input.campo-codigo {
+  font-size: 1.7rem;
+  font-weight: 600;
+  text-align: center;
+  letter-spacing: 0.26em;
+  /* o espaçamento sobra depois do último número: compensa pra centralizar */
+  padding-left: calc(0.8rem + 0.26em);
+  font-variant-numeric: tabular-nums;
+}
+.auth-ok {
+  background: var(--verde-suave);
+  color: var(--tinta);
+  padding: 0.6rem 0.8rem;
+  border-radius: 9px;
+  font-size: 0.88rem;
+  margin-bottom: 1rem;
+}
+.modal-confirmar { max-width: 400px; }
+
+.aviso-confirmar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  background: var(--ambar-suave);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  padding: 0.9rem 1rem;
+  margin-bottom: 1rem;
+}
+.aviso-confirmar-texto { flex: 1 1 15rem; min-width: 0; font-size: 0.9rem; line-height: 1.45; }
+.aviso-confirmar-texto b { display: block; font-weight: 600; }
+.aviso-confirmar .botao-principal { width: auto; min-height: 44px; padding-inline: 1.1rem; }
+.conta-conteudo .aviso-confirmar { margin: 1rem 0 0; }
+
 /* ---------- Modal de trocar senha ---------- */
 .modal-senha { max-width: 400px; }
 .modal-senha-nota {
@@ -343,15 +383,6 @@ body {
   font-size: 0.8rem;
   line-height: 1.45;
   color: var(--tinta-suave);
-}
-.modal-senha-aviso {
-  margin: 0.25rem 0 1rem;
-  padding: 0.6rem 0.8rem;
-  border-radius: 9px;
-  background: var(--ambar-suave);
-  color: var(--tinta);
-  font-size: 0.82rem;
-  line-height: 1.45;
 }
 
 /* ---------- Botões ---------- */

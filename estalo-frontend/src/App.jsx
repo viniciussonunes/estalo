@@ -100,11 +100,12 @@ function RequireAuth({ usuario, children }) {
 
 // ─── Páginas com acesso ao router ──────────────────────────────────────────
 
-function DashboardPage({ usuario }) {
+function DashboardPage({ usuario, setUsuario }) {
   const navigate = useNavigate();
   return (
     <Dashboard
       usuario={usuario}
+      aoAtualizarUsuario={u => setUsuario(_lembrarUsuario(u))}
       aoVerCards={deck => navigate(`/deck/${deck.id}`, { state: { deck } })}
       aoEstudar={deck => navigate(`/deck/${deck.id}/${ehVocabulario(deck) ? "vocabulario" : "aprender"}`, { state: { deck } })}
       aoCriarDeck={pastaId => navigate("/criar-deck", { state: { pastaId } })}
@@ -302,7 +303,7 @@ export default function App() {
 
       <Route path="/" element={
         <RequireAuth usuario={usuario}>
-          <DashboardPage usuario={usuario} />
+          <DashboardPage usuario={usuario} setUsuario={setUsuario} />
         </RequireAuth>
       } />
 

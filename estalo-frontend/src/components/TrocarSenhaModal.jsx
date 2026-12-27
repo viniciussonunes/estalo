@@ -10,10 +10,9 @@ import Modal from "./Modal.jsx";
  * Antes disso não existia jeito nenhum: quem entrou com uma senha ruim
  * (e o cadastro aceitava qualquer uma) estava preso a ela pra sempre.
  *
- * A confirmação da senha nova não é burocracia: **não existe recuperação
- * de senha no Estalo**. Um erro de digitação numa senha mascarada tranca a
- * pessoa fora da própria conta, sem volta. Enquanto o bloco de recuperação
- * não existir, esse campo é a única rede embaixo.
+ * A confirmação da senha nova pega o erro de digitação numa senha
+ * mascarada, que deixaria a pessoa do lado de fora até recuperar pelo
+ * email (ver EsqueciSenha.jsx).
  */
 export default function TrocarSenhaModal({ aberto, aoFechar, aoTrocar }) {
   const [atual, setAtual] = useState("");
@@ -83,12 +82,6 @@ export default function TrocarSenhaModal({ aberto, aoFechar, aoTrocar }) {
 
         {erro && <p className="erro" id={idErro} role="alert">{erro}</p>}
 
-        {/* Dito na hora de decidir, não depois: sem recuperação de senha,
-            esquecer a nova é perder a conta. */}
-        <p className="modal-senha-aviso">
-          Guarde a senha nova num lugar seguro. O Estalo ainda não tem
-          recuperação de senha.
-        </p>
         {/* Consequência que a pessoa precisa saber ANTES de confirmar:
             trocar a senha desconecta a conta nos outros aparelhos. É o
             comportamento desejado (é assim que se expulsa quem não devia

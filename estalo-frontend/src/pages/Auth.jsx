@@ -1,33 +1,14 @@
 import { useId, useState } from "react";
-import { api, token, NetworkException } from "../api.js";
+import { api, token } from "../api.js";
 import CampoSenha from "../components/CampoSenha.jsx";
+import EsqueciSenha from "../components/EsqueciSenha.jsx";
+import { mensagemAmigavel } from "../erros.js";
 import { TAMANHO_MINIMO_SENHA, validarSenha } from "../senha.js";
 
-/**
- * Traduz a falha pra uma frase que ajuda.
- *
- * O backend já responde bem nos casos previstos ("Email ou senha
- * incorretos", "Esse email já está cadastrado") -- esses passam direto. O
- * que vazava cru era o resto: um "Erro 502" na cara de quem só queria
- * entrar, sem dizer se a culpa é da senha, da internet ou do servidor.
- */
-function mensagemAmigavel(err) {
-  if (err instanceof NetworkException) {
-    return "Não conseguimos falar com o servidor. Verifique sua internet e tente de novo.";
-  }
-  const bruta = String(err?.message ?? "").trim();
-  if (/^Erro 5\d\d$/.test(bruta)) {
-    return "O servidor não respondeu agora. Espere alguns instantes e tente de novo.";
-  }
-  if (/^Erro 4\d\d$/.test(bruta)) {
-    return "Não deu pra concluir. Confira os dados e tente de novo.";
-  }
-  return bruta || "Algo deu errado. Tente de novo.";
-}
-
-// Tela de login e cadastro. Um botão alterna entre os dois modos.
+// Tela de login e cadastro. Um botão alterna entre os dois modos; "Esqueci
+// minha senha" troca o conteúdo do mesmo cartão.
 export default function Auth({ aoEntrar }) {
-  const [modo, setModo] = useState("login"); // "login" ou "cadastro"
+  const [modo, setModo] = useState("login"); // "login", "cadastro" ou "esqueci"
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
   const [erro, setErro] = useState("");
@@ -38,7 +19,6 @@ export default function Auth({ aoEntrar }) {
     setModo(novo);
     setErro("");
   }
-
 
   async function enviar(e) {
     e.preventDefault();
@@ -62,12 +42,25 @@ export default function Auth({ aoEntrar }) {
       const { access_token } = await api.login(email, senha);
       token.set(access_token);
       const usuario = await api.eu();
+      // Já deixa o código a caminho; a tela de confirmar é a pessoa quem
+      // abre. Se o envio falhar, lá ela pede outro: não atrasa a entrada.
+      if (modo === "cadastro" && usuario.pedir_confirmacao) api.enviarConfirmacao().catch(() => {});
       aoEntrar(usuario);
     } catch (err) {
       setErro(mensagemAmigavel(err));
     } finally {
       setEnviando(false);
     }
+  }
+
+  if (modo === "esqueci") {
+    return (
+      <div className="tela-centro">
+        <div className="cartao-auth">
+          <EsqueciSenha emailInicial={email} aoVoltar={() => trocarModo("login")} aoEntrar={aoEntrar} />
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -134,6 +127,11 @@ export default function Auth({ aoEntrar }) {
           <button className="botao-principal" type="submit" disabled={enviando}>
             {enviando ? "Aguarde…" : modo === "login" ? "Entrar" : "Criar conta e entrar"}
           </button>
+          {modo === "login" && (
+            <button type="button" className="botao-texto auth-link" onClick={() => trocarModo("esqueci")}>
+              Esqueci minha senha
+            </button>
+          )}
         </form>
       </div>
     </div>

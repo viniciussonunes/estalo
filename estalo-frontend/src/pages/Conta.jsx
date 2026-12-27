@@ -3,6 +3,7 @@ import { api, NetworkException } from "../api.js";
 import { useToast } from "../hooks/ToastContext.jsx";
 import useOnline from "../hooks/useOnline.js";
 import ToggleTema from "../components/ToggleTema.jsx";
+import AvisoConfirmarEmail from "../components/AvisoConfirmarEmail.jsx";
 import TrocarSenhaModal from "../components/TrocarSenhaModal.jsx";
 import { listarBaixados, removerDeck } from "../offlineDecks.js";
 
@@ -46,6 +47,8 @@ export default function Conta({ usuario, aoVoltar, aoSair, aoAbrirAdmin, aoAtual
           </div>
         </section>
 
+        <AvisoConfirmarEmail usuario={usuario} aoAtualizarUsuario={aoAtualizarUsuario} />
+
         <CardsPorSessao usuario={usuario} aoAtualizarUsuario={aoAtualizarUsuario} />
 
         <CotaDeIA />
@@ -60,8 +63,8 @@ export default function Conta({ usuario, aoVoltar, aoSair, aoAbrirAdmin, aoAtual
             <div className="conta-acao-texto">
               <span className="conta-acao-titulo">Senha</span>
               <span className="conta-acao-sub">
-                Trocar a senha desconecta os outros aparelhos. Não existe
-                recuperação de senha no Estalo — guarde a sua em lugar seguro.
+                Trocar a senha desconecta os outros aparelhos. Se um dia
+                esquecer, você cria outra pelo seu email.
               </span>
             </div>
             <button className="botao-texto conta-acao-botao" onClick={() => setTrocandoSenha(true)}

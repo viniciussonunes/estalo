@@ -263,6 +263,19 @@ export const api = {
   eu: ({ temCopiaLocal = false } = {}) =>
     request("/auth/me", temCopiaLocal ? { prazoMs: PRAZO_COM_COPIA_MS } : {}),
 
+  // Esqueci minha senha: código de 6 números por email.
+  esqueciSenha: (email) => request("/auth/esqueci", { method: "POST", body: { email } }),
+  conferirCodigoDaSenha: (email, codigo) =>
+    request("/auth/esqueci/conferir", { method: "POST", body: { email, codigo } }),
+  criarSenhaComCodigo: (email, codigo, senhaNova) =>
+    request("/auth/esqueci/trocar", { method: "POST", body: { email, codigo, senha_nova: senhaNova } }),
+
+  // Sem `novo`, o servidor só envia se não houver um código ainda valendo.
+  enviarConfirmacao: ({ novo = false } = {}) =>
+    request(`/auth/confirmar-email/enviar${novo ? "?novo=true" : ""}`, { method: "POST" }),
+  // Devolve o UserOut inteiro, como salvarPreferencias.
+  confirmarEmail: (codigo) => request("/auth/confirmar-email", { method: "POST", body: { codigo } }),
+
   // Quanto de IA esta conta já usou hoje. Antes disso o usuário só
   // descobria o limite batendo nele (ver QuotaLimitModal).
   minhaCota: () => request("/auth/me/quota"),

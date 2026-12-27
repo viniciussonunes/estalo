@@ -7,6 +7,7 @@ import useOnline from "../hooks/useOnline.js";
 import UndoToasts from "../components/UndoToasts.jsx";
 import Modal from "../components/Modal.jsx";
 import ToggleTema from "../components/ToggleTema.jsx";
+import AvisoConfirmarEmail from "../components/AvisoConfirmarEmail.jsx";
 import Sino from "../components/Sino.jsx";
 import BotaoBaixarOffline from "../components/BotaoBaixarOffline.jsx";
 import { baixarDeck, guardarRetrato, listarBaixados, removerDeck } from "../offlineDecks.js";
@@ -304,7 +305,7 @@ function SeletorCorPasta({ corSelecionada, onSelecionar }) {
   );
 }
 
-export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck, aoEstudarTudo, aoEstudarPasta, aoAbrirConta }) {
+export default function Dashboard({ usuario, aoAtualizarUsuario, aoVerCards, aoEstudar, aoCriarDeck, aoEstudarTudo, aoEstudarPasta, aoAbrirConta }) {
   const [arvore, setArvore]         = useState([]);
   const [todosDecks, setTodosDecks] = useState([]);
   const [statsMap, setStatsMap]     = useState({});   // { [deckId]: StudyStats }
@@ -738,6 +739,10 @@ export default function Dashboard({ usuario, aoVerCards, aoEstudar, aoCriarDeck,
             </span>
           ))}
         </nav>
+
+        {!pastaAtiva && !emBusca && (
+          <AvisoConfirmarEmail usuario={usuario} aoAtualizarUsuario={aoAtualizarUsuario} />
+        )}
 
         {/* Busca global + ordenação — acha em toda a árvore, não só na pasta
             atual. Conta vazia não tem o que buscar nem o que ordenar: some. */}

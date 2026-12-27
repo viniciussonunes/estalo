@@ -1,12 +1,9 @@
 /**
  * Modal de trocar senha.
  *
- * Por que importa mais do que parece: até 2026-09-13 não existia jeito
- * nenhum de trocar de senha no Estalo, e continua não existindo
- * recuperação. Ou seja, este formulário é a ÚNICA porta -- e um erro de
- * digitação numa senha mascarada tranca a pessoa fora da própria conta,
- * sem volta. Daí a confirmação obrigatória, que é o que estes testes
- * prendem.
+ * Um erro de digitação numa senha mascarada deixa a pessoa do lado de
+ * fora até recuperar pelo email. Daí a confirmação obrigatória, que é o
+ * que estes testes prendem.
  *
  * Não depende do backend: a API é simulada aqui.
  */
@@ -90,8 +87,7 @@ test.describe("Trocar senha", () => {
     await page.locator(".modal-painel").getByRole("button", { name: "Trocar senha" }).click();
 
     await expect(page.getByRole("alert")).toContainText(/confirmação não bate/i);
-    // Sem recuperação de senha no app, mandar uma senha com typo é perder
-    // a conta. Nem chega a sair daqui.
+    // Uma senha com erro de digitação nem chega a sair daqui.
     expect(chamou, "não devia ter chamado a API").toBe(false);
     await expect(page.getByRole("dialog")).toBeVisible();
   });
@@ -162,13 +158,6 @@ test.describe("Trocar senha", () => {
     // Ninguém gosta de ser surpreendido por um efeito colateral desses --
     // ainda que ele seja o objetivo.
     await expect(page.locator(".modal-senha-nota")).toContainText("desconecta a sua conta nos outros aparelhos");
-  });
-
-  test("avisa que não existe recuperação de senha", async ({ page }) => {
-    await abrirConta(page);
-    await abrirModal(page);
-    // Dito na hora de escolher a senha, não depois de perdê-la.
-    await expect(page.locator(".modal-senha-aviso")).toContainText(/recuperação de senha/i);
   });
 
   test("cada olho diz de qual campo é", async ({ page }) => {
