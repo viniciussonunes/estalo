@@ -144,11 +144,11 @@ def test_quota_bloqueia_independente_do_provedor(db_session):
     """O Quota Manager não pode virar um "furo" só porque o provedor
     mudou -- o quota-check acontece ANTES de escolher pra qual API
     despachar, então bloqueia os dois igual."""
-    from app.core.fuso import hoje_local  # o relógio do quota_service, não o do Mac
+    from app.core.fuso import hoje_da_cota  # o relógio do quota_service, não o do Mac
     from app.models.user_quota import UserQuota
 
     user = UserFactory()
-    db_session.add(UserQuota(user_id=user.id, daily_tokens_consumed=50_000, daily_limit=50_000, last_reset_date=hoje_local()))
+    db_session.add(UserQuota(user_id=user.id, daily_tokens_consumed=50_000, daily_limit=50_000, last_reset_date=hoje_da_cota()))
     db_session.commit()
 
     with patch.object(settings, "IA_PROVIDER", "openai"), \

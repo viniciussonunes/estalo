@@ -3,13 +3,12 @@ import os
 import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sentry_sdk.integrations.fastapi import FastApiIntegration
-from sentry_sdk.integrations.starlette import StarletteIntegration
 from sqlalchemy import inspect, text
 
 from app.core.config import settings
 from app.core import fuso
 from app.core.database import Base, engine
+from app.core.observabilidade import opcoes_do_sentry
 from app import models  # noqa: F401
 from app.models.card import calcular_content_hash
 from app.routers import admin, audio, auth, folders, decks, cards, study, import_anki, notificacoes, tutor_voz, vocabulario
@@ -25,15 +24,9 @@ from app.routers import admin, audio, auth, folders, decks, cards, study, import
 # Vercel: "production" | "preview" | "development") -- não precisa de
 # variável própria pra isso, e não existe localmente (cai pro default).
 #
-# send_default_pii=False é explícito de propósito: não queremos que o SDK
-# infira e envie dados de usuário (email, IP) sozinho pros eventos.
-sentry_sdk.init(
-    dsn=settings.SENTRY_DSN,
-    environment=os.getenv("VERCEL_ENV", "development"),
-    integrations=[StarletteIntegration(), FastApiIntegration()],
-    traces_sample_rate=0.1,
-    send_default_pii=False,
-)
+# O que vai em cada evento (e o que nunca vai: corpo da request, variáveis
+# locais) está em core/observabilidade.py.
+sentry_sdk.init(**opcoes_do_sentry(settings.SENTRY_DSN, os.getenv("VERCEL_ENV", "development")))
 
 
 def _migrar():

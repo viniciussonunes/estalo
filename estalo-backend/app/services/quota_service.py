@@ -8,10 +8,12 @@ grosseira de propósito (caracteres/4, ver _estimar_tokens em ai.py) — o
 objetivo não é contar exato (isso exigiria o tokenizer real do modelo), e
 sim ter um teto que barre ANTES de gastar cota numa chamada.
 """
+import sentry_sdk
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core import fuso
-
+from app.core.config import settings
 from app.models.user_quota import UserQuota
 
 # QuotaExceededError mora em app/services/ai.py (não aqui) -- é lá que
@@ -25,7 +27,7 @@ from app.models.user_quota import UserQuota
 def _buscar_ou_criar(user_id: int, db: Session) -> UserQuota:
     quota = db.get(UserQuota, user_id)
     if quota is None:
-        quota = UserQuota(user_id=user_id)
+        quota = UserQuota(user_id=user_id, last_reset_date=fuso.hoje_da_cota())
         db.add(quota)
         db.flush()
     return quota
@@ -40,11 +42,9 @@ def reset_quotas_if_needed(user_id: int, db: Session) -> UserQuota:
     get_all_deck_ids_in_folder, por motivo idêntico).
     """
     quota = _buscar_ou_criar(user_id, db)
-    # Dia de QUEM ESTUDA, não do servidor. Com date.today() a cota de um
-    # usuário no Brasil renovava às 21h locais (servidor em UTC), fora de
-    # compasso com o streak e o "hoje" do resto do app, que sempre usaram
-    # o fuso da request. Ver app/core/fuso.py.
-    hoje = fuso.hoje_local()
+    # Meia-noite de Brasília, nunca a do cabeçalho da request (ver
+    # FUSO_DA_COTA em core/fuso.py).
+    hoje = fuso.hoje_da_cota()
     if quota.last_reset_date != hoje:
         quota.daily_tokens_consumed = 0
         quota.last_reset_date = hoje
@@ -52,14 +52,50 @@ def reset_quotas_if_needed(user_id: int, db: Session) -> UserQuota:
     return quota
 
 
+def _gasto_de_todos_hoje(db: Session) -> int:
+    return db.query(func.coalesce(func.sum(UserQuota.daily_tokens_consumed), 0)).filter(
+        UserQuota.last_reset_date == fuso.hoje_da_cota()
+    ).scalar()
+
+
+def _cabe_no_teto_geral(tokens: int, db: Session) -> bool:
+    """O Estalo inteiro ainda pode gastar hoje? Avisa no Sentry ao cruzar
+    80% e 100%, pra dar tempo de aumentar o teto (ou achar o abuso)."""
+    teto = settings.TETO_DIARIO_TOKENS
+    if teto <= 0:
+        return True
+    antes = _gasto_de_todos_hoje(db)
+    depois = antes + tokens
+    if antes < teto * 0.8 <= depois:
+        sentry_sdk.capture_message(f"IA: 80% do teto diário de todos ({depois}/{teto} tokens)", level="warning")
+    if depois > teto:
+        print(f"[cota] teto geral do dia atingido: {depois}/{teto}")
+        sentry_sdk.capture_message("IA: teto diário de todos atingido, pedidos recusados", level="error")
+        return False
+    return True
+
+
 def check_and_consume_tokens(user_id: int, estimated_tokens: int, db: Session) -> bool:
     """Se o usuário ainda tem cota hoje, já debita estimated_tokens e
     retorna True. Se não tem, retorna False SEM debitar nada -- a chamada
     que motivou a estimativa não deve ser feita (ver ai.py/_chamar_ia).
+    Vale também o teto do dia somando todas as contas.
     """
-    quota = reset_quotas_if_needed(user_id, db)
-    if quota.daily_tokens_consumed + estimated_tokens > quota.daily_limit:
+    reset_quotas_if_needed(user_id, db)
+    if not _cabe_no_teto_geral(estimated_tokens, db):
         return False
-    quota.daily_tokens_consumed += estimated_tokens
+    # Confere e debita num comando só: lendo antes e gravando depois, vários
+    # pedidos ao mesmo tempo passariam todos com o mesmo saldo.
+    debitou = (
+        db.query(UserQuota)
+        .filter(
+            UserQuota.user_id == user_id,
+            UserQuota.daily_tokens_consumed + estimated_tokens <= UserQuota.daily_limit,
+        )
+        .update(
+            {UserQuota.daily_tokens_consumed: UserQuota.daily_tokens_consumed + estimated_tokens},
+            synchronize_session=False,
+        )
+    )
     db.commit()
-    return True
+    return bool(debitou)

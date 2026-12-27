@@ -5,7 +5,7 @@ Esses são os primeiros endpoints DE VERDADE do Estalo.
 """
 from datetime import date, datetime, time, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -17,14 +17,17 @@ from app.dependencies import eh_admin, get_current_user
 from app.models import User
 from app.schemas.token import Token
 from app.schemas.user import PasswordChange, PreferenciasEstudo, QuotaOut, UserCreate, UserOut
-from app.services import email_policy, login_throttle, password_policy, quota_service
+from app.services import cadastro_throttle, email_policy, login_throttle, password_policy, quota_service
 
 router = APIRouter(prefix="/auth", tags=["Autenticação"])
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-def cadastrar(dados: UserCreate, db: Session = Depends(get_db)):
+def cadastrar(dados: UserCreate, request: Request, db: Session = Depends(get_db)):
     """Cria um novo usuário com a senha já criptografada."""
+    if not cadastro_throttle.permitir(cadastro_throttle.origem_de(request), db):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, cadastro_throttle.MENSAGEM)
+
     email = email_policy.normalizar(dados.email)
     try:
         email_policy.validar(email)
@@ -183,16 +186,10 @@ def minha_cota(
 
 
 def _proxima_virada() -> datetime:
-    """Meia-noite seguinte NO FUSO DE QUEM PERGUNTA, devolvida em naive-UTC
-    (a convenção de data do projeto; o frontend converte pro relógio local).
-
-    Antes isto era a meia-noite do SERVIDOR, e o servidor roda em UTC: quem
-    estava no Brasil via a cota renovar às 21h. Agora bate com a regra de
-    reset do quota_service, que também passou a usar o dia local (ver
-    app/core/fuso.py).
-    """
-    tz = fuso.atual()
-    amanha = datetime.combine(fuso.hoje_local() + timedelta(days=1), time.min, tzinfo=tz)
+    """Próxima meia-noite de Brasília, quando a cota zera (ver FUSO_DA_COTA
+    em core/fuso.py), devolvida em naive-UTC: a convenção de data do
+    projeto. O frontend converte pro relógio de quem lê."""
+    amanha = datetime.combine(fuso.hoje_da_cota() + timedelta(days=1), time.min, tzinfo=fuso.FUSO_DA_COTA)
     return amanha.astimezone(timezone.utc).replace(tzinfo=None)
 
 

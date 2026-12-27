@@ -6,12 +6,13 @@ ser admin. O usuário comum não tinha como saber quanto tinha usado nem
 quanto faltava -- ele descobria o limite BATENDO nele, com um modal
 aparecendo no meio de um Tutor.
 """
-from datetime import date, timedelta
+from datetime import timedelta
 
-# O relógio que o quota_service usa (UTC sem header de fuso) -- não o do
-# Mac. date.today() aqui quebrava entre 21h e 00h no Brasil, quando já é
-# amanhã em UTC: a cota "resetava" no meio do teste.
-from app.core.fuso import hoje_local
+import pytest
+
+# O relógio que o quota_service usa (Brasília, fixo) -- não o do Mac nem o
+# da request.
+from app.core.fuso import hoje_da_cota
 
 from app.models.user_quota import DEFAULT_DAILY_LIMIT, UserQuota
 from app.services import quota_service
@@ -63,7 +64,7 @@ def test_virou_o_dia_zera_antes_de_responder(client, db_session):
     h = _entrar(client)
     quota_service.check_and_consume_tokens(1, 900, db_session)
     quota = db_session.get(UserQuota, 1)
-    quota.last_reset_date = hoje_local() - timedelta(days=1)
+    quota.last_reset_date = hoje_da_cota() - timedelta(days=1)
     db_session.commit()
 
     corpo = client.get("/auth/me/quota", headers=h).json()
@@ -73,10 +74,8 @@ def test_virou_o_dia_zera_antes_de_responder(client, db_session):
 def test_diz_quando_renova(client):
     h = _entrar(client)
     corpo = client.get("/auth/me/quota", headers=h).json()
-    # Meia-noite seguinte no relógio do servidor, que é o mesmo que o
-    # quota_service usa pra decidir se virou o dia.
-    assert corpo["renova_em"].startswith(str(hoje_local() + timedelta(days=1)))
-    assert corpo["renova_em"].endswith("00:00:00")
+    # Meia-noite de Brasília, em UTC: 03:00 do dia seguinte.
+    assert corpo["renova_em"] == f"{hoje_da_cota() + timedelta(days=1)}T03:00:00"
 
 
 def test_sem_token_nao_responde(client):
@@ -120,45 +119,24 @@ def test_is_admin_nao_libera_nada_sozinho(client, monkeypatch):
     assert client.get("/admin/users", headers=h).status_code == 403
 
 
-# ------------------------------------- a cota vira no dia DE QUEM ESTUDA
+# --------------------------- a cota vira à meia-noite de Brasília, sempre
 
-SP = {"X-User-Timezone": "America/Sao_Paulo"}
-TOQUIO = {"X-User-Timezone": "Asia/Tokyo"}
-
-
-def test_renovacao_e_a_meia_noite_de_quem_pergunta(client):
-    """Antes, a virada era a do servidor (UTC): quem estava no Brasil via a
-    cota renovar às 21h locais -- fora de compasso com o streak e o "hoje"
-    do resto do app, que sempre usaram o fuso da request."""
-    from datetime import datetime, timezone
-    from zoneinfo import ZoneInfo
+@pytest.mark.parametrize("fuso", ["America/Sao_Paulo", "Asia/Tokyo", "Mordor/Barad-dur", None])
+def test_renovacao_nao_depende_do_fuso_da_request(client, fuso):
+    """O fuso vem de um cabeçalho, que o cliente controla. Ele não pode
+    mudar quando a cota renova (nem derrubar a request, se vier torto)."""
     h = _entrar(client)
-
-    renova = client.get("/auth/me/quota", headers={**h, **SP}).json()["renova_em"]
-    # Vem em naive-UTC; convertido pro fuso pedido tem que cair em 00:00.
-    local = datetime.fromisoformat(renova).replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Sao_Paulo"))
-    assert (local.hour, local.minute) == (0, 0)
-
-
-def test_cada_fuso_recebe_a_sua_virada(client):
-    h = _entrar(client)
-    sp = client.get("/auth/me/quota", headers={**h, **SP}).json()["renova_em"]
-    tokyo = client.get("/auth/me/quota", headers={**h, **TOQUIO}).json()["renova_em"]
-    # Fusos diferentes viram o dia em instantes diferentes -- se isto for
-    # igual, alguém voltou a usar o relógio do servidor.
-    assert sp != tokyo
-
-
-def test_sem_cabecalho_de_fuso_continua_funcionando(client):
-    # Cliente antigo, teste, chamada direta à API: cai pra UTC em vez de
-    # quebrar a request.
-    h = _entrar(client)
-    r = client.get("/auth/me/quota", headers=h)
+    extra = {"X-User-Timezone": fuso} if fuso else {}
+    r = client.get("/auth/me/quota", headers={**h, **extra})
     assert r.status_code == 200
-    assert r.json()["renova_em"].endswith("00:00:00")
+    assert r.json()["renova_em"] == f"{hoje_da_cota() + timedelta(days=1)}T03:00:00"
 
 
-def test_fuso_invalido_nao_derruba_a_request(client):
+def test_alternar_fusos_nao_zera_a_cota(client, db_session):
+    """A falha: dois fusos em dias diferentes, alternados, zeravam a cota
+    quantas vezes a pessoa quisesse."""
     h = _entrar(client)
-    r = client.get("/auth/me/quota", headers={**h, "X-User-Timezone": "Mordor/Barad-dur"})
-    assert r.status_code == 200
+    quota_service.check_and_consume_tokens(1, 900, db_session)
+    for fuso in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] * 2:
+        r = client.get("/auth/me/quota", headers={**h, "X-User-Timezone": fuso})
+        assert r.json()["consumido"] == 900

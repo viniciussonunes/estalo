@@ -6,7 +6,8 @@ crítico/hoje e elegibilidade de resposta usam `_hoje_no_fuso` (study.py),
 alimentado pela dependência `get_user_timezone`. A cota diária de IA era a
 exceção: comparava `last_reset_date != date.today()`, o relógio do
 SERVIDOR. Em produção o servidor roda em UTC, então quem está no Brasil
-via a cota renovar às 21h.
+via a cota renovar às 21h. (Hoje a cota tem relógio próprio, em Brasília:
+ver FUSO_DA_COTA, no fim do arquivo.)
 
 Por que um contextvar e não mais um parâmetro: o débito da cota acontece
 lá no fundo, em `_chamar_ia` (services/ai.py), chamado por tutor_service e
@@ -56,3 +57,15 @@ def atual() -> ZoneInfo:
 def hoje_local() -> date:
     """A data de HOJE para quem fez a request -- não pro servidor."""
     return datetime.now(atual()).date()
+
+
+# A cota de IA vira o dia num relógio que o cliente NÃO controla: o fuso da
+# request vem de um cabeçalho, e alternar entre dois fusos zerava a cota
+# quantas vezes a pessoa quisesse. Brasília porque é onde estão os usuários:
+# pra eles a cota continua renovando à meia-noite, inclusive quando quem
+# gasta é um passo em segundo plano, que não tem cabeçalho nenhum.
+FUSO_DA_COTA = ZoneInfo("America/Sao_Paulo")
+
+
+def hoje_da_cota() -> date:
+    return datetime.now(FUSO_DA_COTA).date()

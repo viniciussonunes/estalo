@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     # app/services/ai.py.
     OPENAI_API_KEY: str = ""
 
+    # Teto de tokens de IA por dia somando TODAS as contas (freio de gasto,
+    # ver services/quota_service.py). 1 milhão = 20 contas na cota cheia; no
+    # pior caso, tudo em voz paga, ~US$ 18 por dia. Aumente conforme o
+    # número de pessoas crescer. 0 desliga o teto.
+    TETO_DIARIO_TOKENS: int = 1_000_000
+
     # CORS — URL do frontend em produção (Vercel).
     # Localmente a origem http://localhost:5173 é sempre permitida.
     FRONTEND_URL: str = ""
