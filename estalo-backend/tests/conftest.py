@@ -24,6 +24,8 @@ os.environ["TESTING"] = "true"
 # -- visto em 2026-12-18, logo depois da recarga. Teste que precisa da
 # chave a liga com monkeypatch.
 os.environ["OPENAI_API_KEY"] = ""
+# Idem pro email: nenhum teste manda mensagem de verdade.
+os.environ["GMAIL_ENDERECO"] = os.environ["GMAIL_SENHA_APP"] = os.environ["CONFIRMACAO_DESDE"] = ""
 
 import pytest
 from fastapi.testclient import TestClient

@@ -41,6 +41,8 @@ class User(Base):
     # Começa em 1 pra que token ANTIGO (sem o campo `ver`) continue
     # valendo: ausente é lido como 1. Ver security.py e dependencies.py.
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    # Quando a pessoa provou que o email é dela. NULL = ainda não.
+    email_confirmado_em: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Quantos cards a Revisão Geral serve por vez (ver CARDS_POR_SESSAO_*
     # abaixo). Preferência de ESTUDO, não de aparelho: quem ajusta no
     # celular espera o mesmo número no notebook, então mora na conta.

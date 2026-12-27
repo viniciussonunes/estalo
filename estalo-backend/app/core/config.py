@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     # número de pessoas crescer. 0 desliga o teto.
     TETO_DIARIO_TOKENS: int = 1_000_000
 
+    # Email — conta Gmail + senha de app (ver services/
+    # correio.py). Vazios = nada é enviado e o app não pede confirmação.
+    GMAIL_ENDERECO: str = ""
+    GMAIL_SENHA_APP: str = ""
+    # AAAA-MM-DD: a partir de quando a IA exige email confirmado (ver
+    # services/email_confirmado.py). Vazia = não exige.
+    CONFIRMACAO_DESDE: str = ""
+
     # CORS — URL do frontend em produção (Vercel).
     # Localmente a origem http://localhost:5173 é sempre permitida.
     FRONTEND_URL: str = ""

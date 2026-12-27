@@ -13,7 +13,7 @@ from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 # Segunda camada: se um dia alguém religar as variáveis ou o corpo.
 NOMES_SENSIVEIS = [
     "senha", "senha_atual", "senha_nova", "senha_bytes", "hashed_password", "hash_guardado",
-    "token", "access_token", "authorization", "corpo", "body", "form", "dados",
+    "token", "access_token", "authorization", "corpo", "body", "form", "dados", "codigo", "digitos", "visivel",
 ]
 
 

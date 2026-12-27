@@ -22,11 +22,15 @@ do 429 pra abrir o modal de cota, então passa intacta.
 from fastapi import HTTPException, status
 
 from app.services.ai import IAError, QuotaExceededError
+from app.services.email_confirmado import EmailNaoConfirmadoError
 
 MENSAGEM_IA_INDISPONIVEL = "A IA não conseguiu responder agora. Tente de novo em instantes."
 
 
 def erro_http_de_ia(e: IAError, contexto: str) -> HTTPException:
+    # 403 e não 429: no app, 429 vira "limite diário, volte amanhã".
+    if isinstance(e, EmailNaoConfirmadoError):
+        return HTTPException(status.HTTP_403_FORBIDDEN, str(e))
     if isinstance(e, QuotaExceededError):
         return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(e))
     print(f"[ia_indisponivel] contexto={contexto} erro={e!r}")

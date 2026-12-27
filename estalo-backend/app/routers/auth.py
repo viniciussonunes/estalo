@@ -1,5 +1,6 @@
 """
-Endpoints de autenticação: cadastro, login, "quem sou eu" e troca de senha.
+Endpoints de autenticação: cadastro, login, "quem sou eu", troca e
+recuperação de senha, e confirmação de email.
 
 Esses são os primeiros endpoints DE VERDADE do Estalo.
 """
@@ -16,10 +17,44 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.dependencies import eh_admin, get_current_user
 from app.models import User
 from app.schemas.token import Token
-from app.schemas.user import PasswordChange, PreferenciasEstudo, QuotaOut, UserCreate, UserOut
-from app.services import cadastro_throttle, email_policy, login_throttle, password_policy, quota_service
+from app.schemas.user import (
+    CodigoDaSenha,
+    CodigoDeConfirmacao,
+    EsqueciSenha,
+    PasswordChange,
+    PreferenciasEstudo,
+    QuotaOut,
+    SenhaNovaComCodigo,
+    UserCreate,
+    UserOut,
+)
+from app.services import (
+    cadastro_throttle,
+    codigo_email,
+    correio,
+    email_confirmado,
+    email_policy,
+    login_throttle,
+    password_policy,
+    quota_service,
+)
 
 router = APIRouter(prefix="/auth", tags=["Autenticação"])
+
+CODIGO_RECUSADO = "Código incorreto ou vencido. Confira o email mais recente."
+EMAIL_FORA = "Não conseguimos enviar o email agora. Tente de novo mais tarde."
+
+
+def _identidade(user: User) -> UserOut:
+    return UserOut(
+        id=user.id,
+        email=user.email,
+        created_at=user.created_at,
+        is_admin=eh_admin(user),
+        cards_por_sessao=user.cards_por_sessao,
+        pedir_confirmacao=email_confirmado.pedir(user),
+        confirmar_ate=email_confirmado.prazo(user),
+    )
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -54,7 +89,7 @@ def cadastrar(dados: UserCreate, request: Request, db: Session = Depends(get_db)
     db.add(novo)
     db.commit()
     db.refresh(novo)
-    return novo
+    return _identidade(novo)
 
 
 @router.post("/login", response_model=Token)
@@ -119,13 +154,7 @@ def login(
 @router.get("/me", response_model=UserOut)
 def quem_sou_eu(user: User = Depends(get_current_user)):
     """Endpoint protegido: só responde se você mostrar um crachá válido."""
-    return UserOut(
-        id=user.id,
-        email=user.email,
-        created_at=user.created_at,
-        is_admin=eh_admin(user),
-        cards_por_sessao=user.cards_por_sessao,
-    )
+    return _identidade(user)
 
 
 @router.patch("/me/preferencias", response_model=UserOut)
@@ -152,13 +181,7 @@ def atualizar_preferencias(
     user.cards_por_sessao = dados.cards_por_sessao
     db.commit()
     db.refresh(user)
-    return UserOut(
-        id=user.id,
-        email=user.email,
-        created_at=user.created_at,
-        is_admin=eh_admin(user),
-        cards_por_sessao=user.cards_por_sessao,
-    )
+    return _identidade(user)
 
 
 @router.get("/me/quota", response_model=QuotaOut)
@@ -271,3 +294,102 @@ def trocar_senha(
     return Token(access_token=create_access_token(
         subject=str(user.id), token_version=user.token_version,
     ))
+
+
+# ------------------------------------------------------- esqueci minha senha
+
+def _conta_do_email(email: str, db: Session) -> User | None:
+    return db.query(User).filter(func.lower(User.email) == email_policy.normalizar(email)).first()
+
+
+def _codigo_da_senha(dados: CodigoDaSenha, db: Session):
+    """(conta, código conferido). Conta que não existe dá a mesma resposta
+    de código errado."""
+    user = _conta_do_email(dados.email, db)
+    codigo = codigo_email.conferir(user, codigo_email.SENHA, dados.codigo, db) if user else None
+    if codigo is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, CODIGO_RECUSADO)
+    return user, codigo
+
+
+@router.post("/esqueci", status_code=status.HTTP_204_NO_CONTENT)
+def esqueci_a_senha(dados: EsqueciSenha, request: Request, db: Session = Depends(get_db)):
+    """Manda o código. A resposta é a mesma exista ou não a conta, e
+    também quando um limite de envio segurou."""
+    if not correio.disponivel():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, EMAIL_FORA)
+    user = _conta_do_email(dados.email, db)
+    if user:
+        try:
+            codigo_email.mandar(user, codigo_email.SENHA, cadastro_throttle.origem_de(request), db)
+        except correio.CorreioError:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, EMAIL_FORA) from None
+
+
+@router.post("/esqueci/conferir", status_code=status.HTTP_204_NO_CONTENT)
+def conferir_codigo_da_senha(dados: CodigoDaSenha, db: Session = Depends(get_db)):
+    """Só pra tela avisar do código errado antes de pedir a senha nova."""
+    _codigo_da_senha(dados, db)
+
+
+@router.post("/esqueci/trocar", response_model=Token)
+def criar_senha_com_codigo(dados: SenhaNovaComCodigo, db: Session = Depends(get_db)):
+    user, codigo = _codigo_da_senha(dados, db)
+    _exigir_senha_aceitavel(dados.senha_nova, user.email)
+    if not codigo_email.usar(codigo, db):
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, CODIGO_RECUSADO)
+
+    user.hashed_password = hash_password(dados.senha_nova)
+    login_throttle.registrar_sucesso(user)  # quem recuperou não espera o bloqueio
+    user.token_version += 1                 # e quem estava dentro cai, como em trocar_senha
+    if user.email_confirmado_em is None:    # recebeu o código: o email é dela
+        user.email_confirmado_em = _agora()
+    db.commit()
+    cracha = Token(access_token=create_access_token(subject=str(user.id), token_version=user.token_version))
+    email = user.email
+    db.commit()
+    try:
+        correio.avisar_senha_trocada(email)
+    except correio.CorreioError as e:  # a troca já valeu; o aviso é extra
+        print(f"[email] aviso de senha trocada falhou erro={e}")
+    return cracha
+
+
+# ------------------------------------------------------- confirmar o email
+
+@router.post("/confirmar-email/enviar", status_code=status.HTTP_204_NO_CONTENT)
+def enviar_confirmacao(
+    request: Request, novo: bool = False,
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """Sem `novo`, só envia se não houver um código ainda valendo: abrir a
+    tela não pode aposentar o código que a pessoa acabou de receber."""
+    if user.email_confirmado_em or (not novo and codigo_email.tem_codigo_vivo(user, codigo_email.CONFIRMAR, db)):
+        return
+    try:
+        enviou = codigo_email.mandar(user, codigo_email.CONFIRMAR, cadastro_throttle.origem_de(request), db)
+    except correio.CorreioError:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, EMAIL_FORA) from None
+    if not enviou:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Já mandamos códigos demais. Use o mais recente ou tente de novo mais tarde.")
+
+
+@router.post("/confirmar-email", response_model=UserOut)
+def confirmar_email(
+    dados: CodigoDeConfirmacao, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    if user.email_confirmado_em is None:
+        codigo = codigo_email.conferir(user, codigo_email.CONFIRMAR, dados.codigo, db)
+        if codigo is None or not codigo_email.usar(codigo, db):
+            db.rollback()
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, CODIGO_RECUSADO)
+        user.email_confirmado_em = _agora()
+        db.commit()
+        db.refresh(user)
+    return _identidade(user)
+
+
+def _agora() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)

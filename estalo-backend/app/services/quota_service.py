@@ -79,8 +79,14 @@ def check_and_consume_tokens(user_id: int, estimated_tokens: int, db: Session) -
     """Se o usuário ainda tem cota hoje, já debita estimated_tokens e
     retorna True. Se não tem, retorna False SEM debitar nada -- a chamada
     que motivou a estimativa não deve ser feita (ver ai.py/_chamar_ia).
-    Vale também o teto do dia somando todas as contas.
+    Vale também o teto do dia somando todas as contas. Todo gasto de IA
+    passa por aqui, então é aqui que a falta de email confirmado barra
+    (EmailNaoConfirmadoError).
     """
+    # Import aqui dentro: aquele módulo usa ai.py, que usa este.
+    from app.services import email_confirmado
+    email_confirmado.exigir(user_id, db)
+
     reset_quotas_if_needed(user_id, db)
     if not _cabe_no_teto_geral(estimated_tokens, db):
         return False

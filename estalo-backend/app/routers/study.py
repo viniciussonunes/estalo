@@ -843,7 +843,7 @@ def tutor_card(
         # Precisa vir ANTES de "except IAError" -- QuotaExceededError é
         # subclasse dela (ver ai.py), e a mensagem certa aqui é "espere até
         # amanhã", não "tente de novo já", que o except genérico abaixo diz.
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(e))
+        raise erro_http_de_ia(e, "tutor")
     except IAError:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -897,7 +897,7 @@ def explicar_erro_card(
     try:
         return explicar_erro(card_id, front, back, dados.alternativa_escolhida, user_id, db)
     except QuotaExceededError as e:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(e))
+        raise erro_http_de_ia(e, "tutor")
     except IAError:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -931,7 +931,7 @@ def feedback_explicacao_erro(
     try:
         return refinar_explicacao(cache, front, back, dados.motivo, user_id, db)
     except QuotaExceededError as e:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(e))
+        raise erro_http_de_ia(e, "tutor")
     except IAError:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,

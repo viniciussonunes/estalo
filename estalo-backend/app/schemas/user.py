@@ -4,7 +4,7 @@ Schemas do usuário — os "formulários" de entrada e saída da API.
 Repara na diferença entre eles: o que ENTRA tem senha, o que SAI nunca tem.
 Isso é de propósito: a senha nunca volta pro mundo, nem embaralhada.
 """
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -32,6 +32,22 @@ class PasswordChange(BaseModel):
     """
     senha_atual: str
     senha_nova: str
+
+
+class EsqueciSenha(BaseModel):
+    email: str = Field(max_length=254)
+
+
+class CodigoDaSenha(EsqueciSenha):
+    codigo: str = Field(max_length=12)
+
+
+class SenhaNovaComCodigo(CodigoDaSenha):
+    senha_nova: str
+
+
+class CodigoDeConfirmacao(BaseModel):
+    codigo: str = Field(max_length=12)
 
 
 class QuotaOut(BaseModel):
@@ -64,6 +80,11 @@ class UserOut(BaseModel):
     # pra a interface já saber o número sem uma segunda chamada -- é ele
     # que o cartão da Home usa pra dizer "15+" (ver rotuloPendentes).
     cards_por_sessao: int = CARDS_POR_SESSAO_PADRAO
+
+    # A tela mostra o aviso de confirmar o email, e a partir de que dia a
+    # IA depende disso (None = não depende). Ver services/email_confirmado.py.
+    pedir_confirmacao: bool = False
+    confirmar_ate: date | None = None
 
     # Permite o Pydantic ler direto de um objeto do banco (o model User).
     model_config = {"from_attributes": True}
