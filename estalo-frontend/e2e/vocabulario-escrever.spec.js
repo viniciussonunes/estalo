@@ -345,3 +345,44 @@ test("sem voz no aparelho, o card de ouvir vira o de escrever", async ({ page })
   await expect(page.locator(".vc-esc-res.quase")).toBeVisible();
   expect(ref.conferidos).toEqual([expect.objectContaining({ modo: "escrever" })]);
 });
+
+test("não posso ouvir agora: vira escrever, fica quieto nos próximos e dá para voltar", async ({ page }) => {
+  await gravarFalas(page);
+  const ref = await abrir(page, {
+    fila: [OUVIR_ACTUALLY, { ...OUVIR_ACTUALLY, card_id: 3, palavra: "eventually", frase: EVENTUALLY.frase }],
+  });
+  await expect.poll(async () => (await falas(page)).length).toBe(1);
+  await page.getByRole("button", { name: "🐢 Devagar" }).click();
+  await ouvido(page).fill("actua");
+  await page.getByRole("button", { name: "Não posso ouvir agora" }).click();
+
+  await expect(page.getByText("Escrever · Português → Inglês")).toBeVisible();
+  await expect(page.locator(".vc-esc-pt mark")).toHaveText("Na verdade");
+  await expect(page.locator(".vc-esc-dica")).toHaveCount(0);
+  await expect(campo(page)).toHaveValue("actua");
+  await expect(campo(page)).toBeFocused();
+  await expect(page.getByText("Sem áudio por 1 hora")).toBeVisible();
+
+  const antes = (await falas(page)).length;
+  await campo(page).fill("actually");
+  await campo(page).press("Enter");
+  await expect(page.locator(".vc-esc-res.certo")).toBeVisible();
+  await expect(sugerida(page)).toContainText("Bom");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".vc-esc-pt")).toContainText("O processo vai acabar terminando.");
+  await page.waitForTimeout(500);
+  expect((await falas(page)).length).toBe(antes);
+  expect(ref.respostas).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Voltar a ouvir" }).click();
+  await expect(page.getByText("Ouvir · Inglês")).toBeVisible();
+  await expect(page.getByText("Sem áudio por 1 hora")).toHaveCount(0);
+  await expect.poll(async () => (await falas(page)).at(-1).texto).toBe("The job will eventually finish.");
+});
+
+test("sem áudio acaba sozinho depois de 1 hora", async ({ page }) => {
+  await gravarFalas(page);
+  await page.addInitScript(() => localStorage.setItem("estalo:vocabulario:sem-som-ate", String(Date.now() - 1000)));
+  await abrir(page, { fila: [OUVIR_ACTUALLY] });
+  await expect(page.getByText("Ouvir · Inglês")).toBeVisible();
+});

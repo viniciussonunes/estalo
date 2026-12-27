@@ -111,6 +111,23 @@ function ComoSeFala({ fala }) {
 // aprovado 2026-12-22, variante "frase escrita": docs/prototipos-ouvir).
 const DEVAGAR = 0.6;
 
+// "Não posso ouvir agora": por 1 hora o ditado vira escrever e nada fala
+// sozinho. Guardado no aparelho, porque quem está no ônibus sai de um deck
+// e entra em outro. Tocar num botão de som continua funcionando.
+const CHAVE_SEM_SOM = "estalo:vocabulario:sem-som-ate";
+const SEM_SOM_MS = 60 * 60 * 1000;
+
+function semSomAgora() {
+  try { return Number(localStorage.getItem(CHAVE_SEM_SOM)) > Date.now(); } catch { return false; }
+}
+
+function guardarSemSom(ligado) {
+  try {
+    if (ligado) localStorage.setItem(CHAVE_SEM_SOM, String(Date.now() + SEM_SOM_MS));
+    else localStorage.removeItem(CHAVE_SEM_SOM);
+  } catch { /* vale só até sair da tela */ }
+}
+
 export function lacunaDa(fraseEn) {
   const partes = String(fraseEn || "").split(/\*\*(.+?)\*\*/);
   if (partes.length !== 3) return null;
@@ -200,7 +217,7 @@ function ResultadoEscrita({ resultado, forma, ouvindo = false }) {
   );
 }
 
-function FrenteEscrever({ card, lac, ouvindo, escrita, setEscrita, aoConferir, aoNaoSei, frenteRef, tocada, aoTocar, children }) {
+function FrenteEscrever({ card, lac, ouvindo, escrita, setEscrita, aoConferir, aoNaoSei, aoSemSom, frenteRef, tocada, aoTocar, children }) {
   const campoRef = useRef(null);
   const { fase, resultado, dica, resposta } = escrita;
   useEffect(() => { if (fase === "pergunta") campoRef.current?.focus(); }, [fase, card.card_id]);
@@ -259,6 +276,12 @@ function FrenteEscrever({ card, lac, ouvindo, escrita, setEscrita, aoConferir, a
             <button type="button" className="botao-texto" disabled={fase === "conferindo"} onClick={aoNaoSei}>
               {ouvindo ? "Não entendi" : "Não sei"}
             </button>
+            {ouvindo && (
+              <button type="button" className="botao-texto" disabled={fase === "conferindo"}
+                onClick={() => { clearTimeout(automatica.current); aoSemSom(); campoRef.current?.focus(); }}>
+                Não posso ouvir agora
+              </button>
+            )}
           </div>
         </>
       ) : (
@@ -389,6 +412,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   const [explicando, setExplicando] = useState(false);
   // Card de escrever: { resposta, dica, fase: pergunta|conferindo|resultado, resultado }.
   const [escrita, setEscrita] = useState(ESCRITA_VAZIA);
+  const [semSom, setSemSom] = useState(semSomAgora);
   const online = useOnline();
   // Toque em palavra tenta mesmo com rede "lenta": ela marca uma leitura
   // que passou de 3s, e a IA costuma responder. Só "fora" recusa na hora.
@@ -408,6 +432,8 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       setExplicacao("");
       setTocada(null);
       setEscrita(ESCRITA_VAZIA);
+      // A hora pode ter acabado no meio da revisão: muda entre um card e outro.
+      setSemSom((ligado) => ligado && semSomAgora());
     } catch (err) {
       setErro(err.message);
     } finally {
@@ -421,14 +447,26 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   // Frase sem marca (não devia vir do servidor) cai no card de ler. Ouvir
   // sem voz no aparelho vira escrever: a frase em português no lugar do som.
   const lac = card?.modo === "escrever" || card?.modo === "ouvir" ? lacunaDa(card.frase.en) : null;
-  const ouvindo = Boolean(lac) && card.modo === "ouvir" && temVoz;
+  const ouvindo = Boolean(lac) && card.modo === "ouvir" && temVoz && !semSom;
   const sugerida = lac && virado ? notaSugerida(escrita.resultado, escrita.dica) : null;
+
+  function trocarSom(desligar) {
+    guardarSemSom(desligar);
+    setSemSom(desligar);
+    if (temVoz) window.speechSynthesis.cancel();
+    // Fica o que já foi digitado; "devagar" não vira dica de letra.
+    setEscrita((x) => ({ ...x, dica: false }));
+  }
+
+  function falarSozinho(texto) {
+    if (!semSom) falar(texto);
+  }
 
   function mostrarResultado(resultado) {
     setEscrita((x) => ({ ...x, fase: "resultado", resultado }));
     setVirado(true);
     // No ditado a pessoa ouve a frase de novo, agora sabendo a palavra.
-    falar(ouvindo ? semNegrito(card.frase.en) : lac.forma);
+    falarSozinho(ouvindo ? semNegrito(card.frase.en) : lac.forma);
   }
 
   async function conferir() {
@@ -455,7 +493,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   function mostrar() {
     if (!card || virado || lac) return;
     setVirado(true);
-    falar(card.palavra);
+    falarSozinho(card.palavra);
   }
 
   async function responder(tecla) {
@@ -478,7 +516,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   async function tocarNaFrase(texto, el) {
     if (tocada?.texto.toLowerCase() === texto.toLowerCase()) { setTocada(null); return; }
     setAlvo(el);
-    falar(texto);
+    falarSozinho(texto);
     const pronto = explicadaGuardada(deck.id, texto);
     if (pronto && (pronto.fala || conexao === "fora")) { setTocada({ texto, item: pronto }); return; }
     if (conexao === "fora") { setTocada({ texto, erro: "Sem internet: a tradução precisa da IA." }); return; }
@@ -623,10 +661,17 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       {cabecalho}
       <main className="conteudo estudo-centro">
         {erro && <p className="erro">{erro}</p>}
+        {temVoz && semSom && !virado && (
+          <p className="vc-sem-som" role="status">
+            🔇 Sem áudio por 1 hora
+            <button type="button" className="botao-texto" disabled={escrita.fase === "conferindo"}
+              onClick={() => trocarSom(false)}>Voltar a ouvir</button>
+          </p>
+        )}
         <div className="cartao-estudo vc-cartao">
           {lac ? (
             <FrenteEscrever card={card} lac={lac} ouvindo={ouvindo} escrita={escrita} setEscrita={setEscrita}
-              aoConferir={conferir} aoNaoSei={naoSei} frenteRef={frenteRef} tocada={tocada} aoTocar={tocarNaFrase}>
+              aoConferir={conferir} aoNaoSei={naoSei} aoSemSom={() => trocarSom(true)} frenteRef={frenteRef} tocada={tocada} aoTocar={tocarNaFrase}>
               {tocada && (
                 <BalaoPalavra tocada={tocada} alvo={alvo} caixa={frenteRef.current}
                   aoFechar={fecharBalao} aoAdicionar={adicionarTocada} aoOutroSentido={outroSentidoTocada} />
