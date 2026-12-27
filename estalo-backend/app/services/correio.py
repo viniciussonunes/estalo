@@ -5,6 +5,7 @@ Hoje é uma conta Gmail comum, com senha de app (custo zero). Pra
 trocar de serviço, basta reescrever `_entregar`: quem chama só conhece
 `enviar` e `disponivel`.
 """
+import re
 import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -37,13 +38,20 @@ def enviar(para: str, assunto: str, texto: str, html: str) -> None:
         _entregar(m)
     except (OSError, smtplib.SMTPException) as e:
         # Só o tipo: a recusa do servidor costuma repetir o endereço.
-        raise CorreioError(type(e).__name__) from None
+        # O formato ajuda a achar senha colada errada sem mostrar a senha.
+        formato = "" if re.fullmatch("[a-z]{16}", _senha()) else ", senha de app fora do formato"
+        raise CorreioError(type(e).__name__ + formato) from None
+
+
+def _senha() -> str:
+    """O Google mostra a senha de app em grupos separados por espaço, e
+    copiar no celular às vezes traz junto quebra de linha."""
+    return "".join(settings.GMAIL_SENHA_APP.split())
 
 
 def _entregar(m: EmailMessage) -> None:
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=PRAZO_S) as s:
-        # O Google mostra a senha de app em grupos separados por espaço.
-        s.login(settings.GMAIL_ENDERECO.strip(), settings.GMAIL_SENHA_APP.replace(" ", ""))
+        s.login(settings.GMAIL_ENDERECO.strip(), _senha())
         s.send_message(m)
 
 

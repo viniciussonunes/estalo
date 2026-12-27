@@ -248,3 +248,8 @@ def test_o_app_recebe_403_com_a_frase_e_nao_limite_diario(client, caixa, ana, mo
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "chave-fake")
     r = _ia(client, ana)
     assert (r.status_code, r.json()["detail"]) == (403, email_confirmado.MENSAGEM)
+
+
+def test_senha_de_app_colada_com_quebra_de_linha(monkeypatch):
+    monkeypatch.setattr(settings, "GMAIL_SENHA_APP", " abcd efgh\u00a0ijkl\nmnop\n")
+    assert correio._senha() == "abcdefghijklmnop"
