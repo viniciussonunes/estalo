@@ -48,7 +48,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.services import uso
-from app.services.quota_service import check_and_consume_tokens
+from app.services.quota_service import acertar_consumo, check_and_consume_tokens
 
 GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -296,7 +296,8 @@ def _chamar_ia(
     `user_id`/`db` alimentam o Quota Manager (app/services/quota_service.py):
     a estimativa de tokens é debitada da cota do usuário ANTES da chamada
     à IA -- se ele já estourou o limite diário, nem tentamos falar com o
-    provedor (ver QuotaExceededError acima).
+    provedor (ver QuotaExceededError acima). Depois da resposta, a cota é
+    acertada pelo que o provedor contou, com a resposta incluída.
 
     `model`, quando informado, sobrepõe o modelo padrão só pro Gemini (ex:
     tutor_service usa um modelo mais rápido/barato que gerar_cards/
@@ -327,7 +328,7 @@ def _chamar_ia(
     try:
         resposta = _despachar(provider, prompt, timeout=timeout, **kwargs)
         provedor_usado.set(provider)
-        _medir(db, user_id, recurso, provider)
+        _medir(db, user_id, recurso, provider, estimativa)
         return resposta
     except IAError as erro_primario:
         reserva = _reserva(provider)
@@ -344,7 +345,7 @@ def _chamar_ia(
         try:
             resposta = _despachar(reserva, prompt, timeout=min(timeout, int(restante)), tentativas=1, **kwargs)
             provedor_usado.set(reserva)
-            _medir(db, user_id, recurso, reserva)
+            _medir(db, user_id, recurso, reserva, estimativa)
             return resposta
         except IAError as erro_reserva:
             raise IAError(
@@ -365,9 +366,12 @@ ORCAMENTO_S = 55            # abaixo do maxDuration, com folga pra serializar a 
 MINIMO_PARA_RESERVA_S = 5   # menos que isso, nem vale começar a chamada de reserva
 
 
-def _medir(db: Session, user_id: int, recurso: str, provedor: str) -> None:
+def _medir(db: Session, user_id: int, recurso: str, provedor: str, estimativa: int) -> None:
+    """Registra o consumo pro painel e acerta a cota pelo valor real."""
     consumo = uso.ultimo_consumo.get()
     if consumo:
+        if consumo["saida"]:   # provedor que não informou: fica a estimativa
+            acertar_consumo(user_id, estimativa, (consumo["entrada"] or estimativa) + consumo["saida"], db)
         uso.registrar(db, user_id, recurso, provedor, consumo["modelo"],
                       entrada=consumo["entrada"], saida=consumo["saida"])
 

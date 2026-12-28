@@ -1,5 +1,5 @@
 """Medição de uso de IA por pessoa e recurso (services/uso.py, GET /admin/uso)."""
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -7,7 +7,8 @@ import pytest
 from app.core.config import settings
 from app.models import User
 from app.models.uso_ia import UsoIA
-from app.services import ai, tts, uso
+from app.models.user_quota import UserQuota
+from app.services import ai, quota_service, tts, uso
 from app.services import tutor_voz as servico_voz
 from tests.test_gravacao_no_servidor import _autenticar
 
@@ -235,3 +236,64 @@ def test_filtro_por_pessoa_e_recursos_juntados(painel, pessoa, db_session):
 
 def test_todo_recurso_tem_grupo():
     assert {r for r in uso.RECURSOS if uso.grupo_de(r) == "Outro"} == {"outro"}
+
+
+# ------------------------------------------------- cota pelo consumo real
+
+def _consumido(db, pessoa):
+    db.expire_all()
+    return db.get(UserQuota, pessoa.id).daily_tokens_consumed
+
+
+def test_a_cota_conta_a_resposta_da_ia(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(1000, 200, pensamento=300))
+    ai._chamar_ia("oi", pessoa.id, db_session)
+    assert _consumido(db_session, pessoa) == 1500
+
+
+def test_estimativa_alta_demais_e_devolvida(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(10, 5))
+    ai._chamar_ia("x" * 4000, pessoa.id, db_session)   # estimativa: 1000
+    assert _consumido(db_session, pessoa) == 15
+
+
+def test_provedor_que_nao_informa_fica_com_a_estimativa(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(0, 0))
+    ai._chamar_ia("x" * 4000, pessoa.id, db_session)
+    assert _consumido(db_session, pessoa) == 1000
+
+
+def test_resposta_que_passa_do_limite_chega_e_a_proxima_e_recusada(db_session, pessoa, gemini, monkeypatch):
+    db_session.add(UserQuota(user_id=pessoa.id, daily_limit=100, last_reset_date=quota_service.fuso.hoje_da_cota()))
+    db_session.commit()
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(10, 500))
+    assert ai._chamar_ia("oi", pessoa.id, db_session) == "resposta"
+    with pytest.raises(ai.QuotaExceededError):
+        ai._chamar_ia("oi", pessoa.id, db_session)
+
+
+def test_acerto_de_ontem_nao_mexe_no_dia_novo_nem_fica_negativo(db_session, pessoa):
+    hoje = quota_service.fuso.hoje_da_cota()
+    q = UserQuota(user_id=pessoa.id, daily_tokens_consumed=50, last_reset_date=hoje)
+    db_session.add(q)
+    db_session.commit()
+    quota_service.acertar_consumo(pessoa.id, 1000, 10, db_session)
+    assert _consumido(db_session, pessoa) == 0
+    q.last_reset_date = hoje - timedelta(days=1)
+    db_session.commit()
+    quota_service.acertar_consumo(pessoa.id, 10, 1000, db_session)
+    assert _consumido(db_session, pessoa) == 0
+
+
+def test_acerto_que_falha_nao_perde_a_resposta(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(10, 500))
+    monkeypatch.setattr(quota_service, "case", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("banco")))
+    assert ai._chamar_ia("oi", pessoa.id, db_session) == "resposta"
+
+
+def test_aviso_de_80_por_cento_sai_quando_e_a_resposta_que_cruza(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(settings, "TETO_DIARIO_TOKENS", 1000)
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(10, 850))
+    with patch.object(quota_service.sentry_sdk, "capture_message") as aviso:
+        ai._chamar_ia("oi", pessoa.id, db_session)
+    assert aviso.call_count == 1 and "80%" in aviso.call_args.args[0]
