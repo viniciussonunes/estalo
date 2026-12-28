@@ -94,7 +94,7 @@ export default function Conta({ usuario, aoVoltar, aoSair, aoAbrirAdmin, aoAtual
             <div className="conta-acao">
               <div className="conta-acao-texto">
                 <span className="conta-acao-titulo">Administração</span>
-                <span className="conta-acao-sub">Cotas de IA de todos os usuários.</span>
+                <span className="conta-acao-sub">Gastos de IA e limite diário de cada pessoa.</span>
               </div>
               <button className="botao-texto conta-acao-botao" onClick={aoAbrirAdmin}>
                 Abrir painel

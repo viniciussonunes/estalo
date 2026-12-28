@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { api } from "../api.js";
+import GastosIA from "../components/GastosIA.jsx";
 import ToggleTema from "../components/ToggleTema.jsx";
 
 export default function Admin({ aoVoltar }) {
@@ -55,12 +56,15 @@ export default function Admin({ aoVoltar }) {
       <header className="topo">
         <div className="topo-esquerda">
           <button className="botao-texto" onClick={aoVoltar}>← Voltar</button>
-          <span className="estudo-deck-nome">Administração — Cotas de IA</span>
+          <span className="estudo-deck-nome">Administração</span>
         </div>
         <ToggleTema />
       </header>
 
       <main className="conteudo admin-conteudo">
+        <GastosIA />
+
+        <h2 className="admin-titulo">Limite diário de cada pessoa</h2>
         {erroCarregar && <p className="erro">{erroCarregar}</p>}
         {erroSalvar && <p className="erro">{erroSalvar}</p>}
 

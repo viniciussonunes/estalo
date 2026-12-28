@@ -1,4 +1,5 @@
 """Medição de uso de IA por pessoa e recurso (services/uso.py, GET /admin/uso)."""
+from datetime import date
 from unittest.mock import patch
 
 import pytest
@@ -136,7 +137,7 @@ def test_admin_ve_o_uso_por_recurso_modelo_e_pessoa(client, db_session, monkeypa
     uso.registrar(db_session, dono.id, "tutor_texto", "gemini", "gemini-2.5-flash-lite", entrada=600, saida=450)
 
     with patch.object(settings, "ADMIN_EMAILS", "dono@estalo.dev"):
-        r = client.get("/admin/uso?dias=30", headers=auth_admin)
+        r = client.get("/admin/uso", headers=auth_admin)
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["pessoas_ativas"] == 2 and d["chamadas"] == 3
@@ -167,3 +168,70 @@ def test_o_dia_e_o_da_cota_e_nao_o_do_aparelho(db_session, pessoa):
             fuso.definir(None)
     (linha,) = _linhas(db_session)
     assert (linha.dia, linha.chamadas) == (fuso.hoje_da_cota(), 2)
+
+
+HOJE = date(2026, 12, 28)
+
+
+@pytest.fixture()
+def painel(client, db_session, monkeypatch):
+    """Devolve (pedir, gravar) com o dia parado em 28/12/2026."""
+    auth = _autenticar(client, "dono@estalo.dev")
+    monkeypatch.setattr(settings, "ADMIN_EMAILS", "dono@estalo.dev")
+    monkeypatch.setattr(uso.fuso, "hoje_da_cota", lambda: HOJE)
+
+    def gravar(user_id, dia, custo, recurso="tutor_texto"):
+        db_session.add(UsoIA(user_id=user_id, dia=dia, recurso=recurso, provedor="gemini", modelo="m",
+                             chamadas=1, tokens_entrada=0, tokens_saida=0, segundos_audio=0, custo_usd=custo))
+        db_session.commit()
+
+    def pedir(**params):
+        r = client.get("/admin/uso", params=params, headers=auth)
+        assert r.status_code == 200, r.text
+        return r.json()
+    return pedir, gravar
+
+
+def test_painel_sem_nenhuma_medicao(painel):
+    d = painel[0]()
+    assert (d["medindo_desde"], d["por_dia"], d["previsao_do_mes_usd"], d["custo_total_usd"]) == (None, [], None, 0)
+
+
+def test_periodos_nao_misturam_meses(painel, pessoa):
+    pedir, gravar = painel
+    for dia, custo in ((date(2026, 11, 1), 1), (date(2026, 11, 30), 2), (date(2026, 12, 1), 4),
+                       (date(2026, 12, 21), 8), (date(2026, 12, 22), 16), (HOJE, 32)):
+        gravar(pessoa.id, dia, custo)
+    assert pedir(periodo="7dias")["custo_total_usd"] == 48
+    mes = pedir(periodo="mes")
+    assert (mes["custo_total_usd"], len(mes["por_dia"])) == (60, 28)
+    assert mes["previsao_do_mes_usd"] == pytest.approx(60 / 28 * 31)
+    passado = pedir(periodo="mes_passado")
+    assert (passado["de"], passado["ate"], passado["custo_total_usd"]) == ("2026-11-01", "2026-11-30", 3)
+    assert len(passado["por_dia"]) == 30 and passado["previsao_do_mes_usd"] is None
+
+
+def test_dias_antes_da_medicao_ficam_fora(painel, pessoa):
+    pedir, gravar = painel
+    gravar(pessoa.id, date(2026, 12, 27), 1)
+    d = pedir()
+    assert [(x["dia"], x["custo_usd"]) for x in d["por_dia"]] == [("2026-12-27", 1), ("2026-12-28", 0)]
+    assert d["previsao_do_mes_usd"] is None   # dois dias é pouco pra prever
+    assert pedir(periodo="mes_passado")["por_dia"] == []
+
+
+def test_filtro_por_pessoa_e_recursos_juntados(painel, pessoa, db_session):
+    pedir, gravar = painel
+    dono = db_session.query(User).filter_by(email="dono@estalo.dev").one()
+    gravar(pessoa.id, HOJE, 1, "vocab_toque")
+    gravar(pessoa.id, HOJE, 2, "vocab_gerar")
+    gravar(dono.id, HOJE, 9, "podcast_voz")
+    d = pedir(pessoa=pessoa.id)
+    assert (d["pessoa"], d["custo_total_usd"], d["custo_de_todos_usd"]) == ("mede@estalo.dev", 3, 12)
+    assert [(g["nome"], g["custo_usd"], g["chamadas"]) for g in d["por_grupo"]] == [("Inglês", 3, 2)]
+    assert d["por_dia"][-1]["custo_usd"] == 3
+    assert [p["nome"] for p in d["por_pessoa"]] == ["dono@estalo.dev", "mede@estalo.dev"]
+
+
+def test_todo_recurso_tem_grupo():
+    assert {r for r in uso.RECURSOS if uso.grupo_de(r) == "Outro"} == {"outro"}

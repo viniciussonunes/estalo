@@ -41,6 +41,23 @@ RECURSOS = {
     "outro": "Outro",
 }
 
+# Como o painel junta os recursos. O resto vira "Outro".
+_GRUPOS = {
+    "Criar cards": ("cards_pdf",),
+    "Quiz e explicações": ("quiz", "explicacoes_cards"),
+    "Tutor: texto": ("tutor_texto", "tutor_conceito", "tutor_feedback", "por_que_errei"),
+    "Tutor: voz": ("tutor_voz",),
+    "Podcast: roteiro": ("podcast_roteiro",),
+    "Podcast: voz": ("podcast_voz",),
+    "Inglês": ("vocab_gerar", "vocab_pagina", "vocab_toque", "vocab_conferir", "dicionario_traducao"),
+}
+_GRUPO_DE = {r: grupo for grupo, recursos in _GRUPOS.items() for r in recursos}
+
+
+def grupo_de(recurso: str) -> str:
+    return _GRUPO_DE.get(recurso, "Outro")
+
+
 # Preço de TABELA do plano pago, em US$ por 1 milhão de tokens:
 # (entrada de texto, saída de texto, saída de áudio). Consultado em
 # 26/12/2026 (fontes em docs/custos). A voz da Gemini usa o preço que vale

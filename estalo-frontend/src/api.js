@@ -530,6 +530,10 @@ export const api = {
   // em ADMIN_EMAILS (403 pra qualquer outro logado) -- ver AdminPage.jsx.
   adminListarUsuarios: () => _lista(request("/admin/users"), "a lista de usuários"),
 
+  // `periodo`: "7dias", "mes" ou "mes_passado"; `pessoa` (id) filtra.
+  adminUsoDeIA: (periodo, pessoa) =>
+    request(`/admin/uso?periodo=${periodo}${pessoa ? `&pessoa=${pessoa}` : ""}`),
+
   adminAtualizarLimite: (userId, dailyLimit) =>
     request(`/admin/users/${userId}/limit`, {
       method: "PATCH",

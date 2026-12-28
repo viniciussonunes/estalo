@@ -22,13 +22,26 @@ class UsoLinha(BaseModel):
     custo_usd: float
 
 
+class UsoDia(BaseModel):
+    dia: str
+    custo_usd: float
+
+
 class UsoResumo(BaseModel):
+    periodo: str
     de: str
     ate: str
-    pessoas_ativas: int
+    medindo_desde: str | None        # primeiro dia com alguma medição
+    dolar_em_reais: float
+    pessoa: str | None               # email, quando o pedido é de uma pessoa só
+    pessoas_ativas: int              # sempre de todos
     chamadas: int
-    custo_total_usd: float
+    custo_total_usd: float           # da pessoa, se houver filtro
+    custo_de_todos_usd: float
     custo_medio_por_pessoa_usd: float
+    previsao_do_mes_usd: float | None
+    por_dia: list[UsoDia]
     por_recurso: list[UsoLinha]
+    por_grupo: list[UsoLinha]        # recursos juntados, pra tela
     por_modelo: list[UsoLinha]
-    por_pessoa: list[UsoLinha]
+    por_pessoa: list[UsoLinha]       # sempre de todos

@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # número de pessoas crescer. 0 desliga o teto.
     TETO_DIARIO_TOKENS: int = 1_000_000
 
+    # Dólar fixo usado só pra mostrar o gasto de IA em reais no painel.
+    DOLAR_EM_REAIS: float = 5.50
+
     # Email — conta Gmail + senha de app (ver services/
     # correio.py). Vazios = nada é enviado e o app não pede confirmação.
     GMAIL_ENDERECO: str = ""
