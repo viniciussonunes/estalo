@@ -260,3 +260,76 @@ def test_conta_criada_a_noite_conta_no_dia_de_brasilia(client, caixa, ana, db_se
     user.created_at = datetime(2026, 12, 28, 0, 30)      # 21h30 do dia 27 em Brasília
     monkeypatch.setattr(settings, "CONFIRMACAO_DESDE", "2026-12-27")
     assert email_confirmado.prazo(user).isoformat() == "2026-12-27"
+
+
+# ------------------------------------------------------------ corrigir o email
+
+CERTO = "ana@gmail.com"
+
+
+def _corrigir(client, ana, email=CERTO, senha=SENHA):
+    return client.post("/auth/corrigir-email", json={"email": email, "senha": senha}, headers=ana)
+
+
+def test_corrigir_o_email_ate_confirmar(client, caixa, ana):
+    client.post("/auth/confirmar-email/enviar", headers=ana)
+    r = _corrigir(client, ana, " Ana@Gmail.com ")
+    assert r.status_code == 200
+    assert (r.json()["email"], r.json()["pedir_confirmacao"]) == (CERTO, True)
+
+    velho = _codigo(caixa[0])                    # chegou no endereço errado
+    assert client.post("/auth/confirmar-email", json={"codigo": velho}, headers=ana).status_code == 400
+    # O código novo sai na hora, sem os 30 s de espera.
+    assert client.post("/auth/confirmar-email/enviar", headers=ana).status_code == 204
+    assert [m["To"] for m in caixa] == [EMAIL, CERTO]
+    r = client.post("/auth/confirmar-email", json={"codigo": _codigo(caixa[1])}, headers=ana)
+    assert r.status_code == 200 and r.json()["pedir_confirmacao"] is False
+
+    assert client.post("/auth/login", data={"username": CERTO, "password": SENHA}).status_code == 200
+    assert client.post("/auth/login", data={"username": EMAIL, "password": SENHA}).status_code == 401
+    assert _corrigir(client, ana, "outro@gmail.com").status_code == 400      # confirmado não muda
+
+
+def test_codigo_do_email_antigo_nao_vale_nem_sem_aposentar(client, caixa, ana, monkeypatch):
+    """O envio pode cruzar com a correção: o resumo do código guarda o email."""
+    monkeypatch.setattr(codigo_email, "aposentar", lambda user, db: None)
+    client.post("/auth/confirmar-email/enviar", headers=ana)
+    _corrigir(client, ana)
+    r = client.post("/auth/confirmar-email", json={"codigo": _codigo(caixa[0])}, headers=ana)
+    assert r.status_code == 400
+
+
+def test_confirmar_nao_marca_email_trocado_no_meio(client, ana, db_session):
+    user = db_session.query(User).one()
+    antigo = User(id=user.id, email="outro@estalo.dev")
+    email_confirmado.confirmar(antigo, db_session)
+    db_session.commit()
+    db_session.refresh(user)
+    assert user.email_confirmado_em is None
+
+
+@pytest.mark.parametrize("email, senha, frase", [
+    (CERTO, "errada", "Senha incorreta."),
+    ("ana@gmail", SENHA, "Esse email não parece válido. Confira se está completo."),
+    ("ANA@estalo.dev", SENHA, "Esse já é o email da sua conta."),
+    ("Bia@estalo.dev", SENHA, "Esse email já está cadastrado"),
+])
+def test_correcao_recusada_nao_muda_nada(client, caixa, ana, email, senha, frase):
+    client.post("/auth/register", json={"email": "bia@estalo.dev", "password": SENHA})
+    r = _corrigir(client, ana, email, senha)
+    assert (r.status_code, r.json()["detail"]) == (400, frase)
+    assert client.get("/auth/me", headers=ana).json()["email"] == EMAIL
+
+
+def test_errar_a_senha_na_correcao_bloqueia_como_no_login(client, caixa, ana):
+    assert [_corrigir(client, ana, senha="errada").status_code for _ in range(5)] == [400] * 4 + [429]
+    assert _corrigir(client, ana).status_code == 429
+
+
+def test_corrigir_sem_parar_nao_descobre_quem_tem_conta(client, caixa, ana):
+    respostas = [_corrigir(client, ana, f"ana{i}@gmail.com").status_code for i in range(12)]
+    assert respostas[0] == 200 and respostas[-1] == 429
+
+
+def test_corrigir_exige_estar_na_conta(client):
+    assert client.post("/auth/corrigir-email", json={"email": CERTO, "senha": SENHA}).status_code == 401

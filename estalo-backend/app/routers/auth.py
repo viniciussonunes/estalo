@@ -8,7 +8,8 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import func
+from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import fuso
@@ -20,6 +21,7 @@ from app.schemas.token import Token
 from app.schemas.user import (
     CodigoDaSenha,
     CodigoDeConfirmacao,
+    CorrigirEmail,
     EsqueciSenha,
     PasswordChange,
     PreferenciasEstudo,
@@ -42,6 +44,7 @@ from app.services import (
 router = APIRouter(prefix="/auth", tags=["Autenticação"])
 
 CODIGO_RECUSADO = "Código incorreto ou vencido. Confira o email mais recente."
+EMAIL_REPETIDO = "Esse email já está cadastrado"
 EMAIL_FORA = "Não conseguimos enviar o email agora. Tente de novo mais tarde."
 
 
@@ -63,13 +66,7 @@ def cadastrar(dados: UserCreate, request: Request, db: Session = Depends(get_db)
     if not cadastro_throttle.permitir(cadastro_throttle.origem_de(request), db):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, cadastro_throttle.MENSAGEM)
 
-    email = email_policy.normalizar(dados.email)
-    try:
-        email_policy.validar(email)
-    except email_policy.EmailInvalido as invalido:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=str(invalido),
-        ) from invalido
+    email = _email_aceitavel(dados.email)
 
     # Não deixa cadastrar email repetido. Comparação sem caixa: senão
     # "Vini@x.com" e "vini@x.com" viram duas contas, e o login (que agora
@@ -77,7 +74,7 @@ def cadastrar(dados: UserCreate, request: Request, db: Session = Depends(get_db)
     if db.query(User).filter(func.lower(User.email) == email).first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Esse email já está cadastrado",
+            detail=EMAIL_REPETIDO,
         )
 
     _exigir_senha_aceitavel(dados.password, email)
@@ -216,6 +213,33 @@ def _proxima_virada() -> datetime:
     return amanha.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+def _email_aceitavel(digitado: str) -> str:
+    """O email normalizado, ou 400 com a frase pronta."""
+    email = email_policy.normalizar(digitado)
+    try:
+        email_policy.validar(email)
+    except email_policy.EmailInvalido as invalido:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(invalido)) from invalido
+    return email
+
+
+def _exigir_senha_atual(user: User, senha: str, recusa: str, db: Session) -> None:
+    """Confere a senha de quem já está logado, com o mesmo freio do login."""
+    espera = login_throttle.segundos_de_bloqueio(user)
+    if espera == 0:
+        if verify_password(senha, user.hashed_password):
+            return
+        espera = login_throttle.registrar_falha(user)
+        db.commit()
+    if espera > 0:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=login_throttle.mensagem_de_bloqueio(espera),
+            headers={"Retry-After": str(espera)},
+        )
+    raise HTTPException(status.HTTP_400_BAD_REQUEST, recusa)
+
+
 def _exigir_senha_aceitavel(senha: str, email: str | None = None) -> None:
     """Aplica a regra de senha, traduzindo a recusa em 400 com frase pronta
     (ver services/password_policy.py sobre por que não é validação de
@@ -245,28 +269,7 @@ def trocar_senha(
     atual é adivinhável do mesmo jeito, e um endpoint sem freio seria a
     porta dos fundos do que o /login fechou.
     """
-    espera = login_throttle.segundos_de_bloqueio(user)
-    if espera > 0:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=login_throttle.mensagem_de_bloqueio(espera),
-            headers={"Retry-After": str(espera)},
-        )
-
-    if not verify_password(dados.senha_atual, user.hashed_password):
-        espera = login_throttle.registrar_falha(user)
-        db.commit()
-        if espera > 0:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=login_throttle.mensagem_de_bloqueio(espera),
-                headers={"Retry-After": str(espera)},
-            )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A senha atual está incorreta",
-        )
-
+    _exigir_senha_atual(user, dados.senha_atual, "A senha atual está incorreta", db)
     _exigir_senha_aceitavel(dados.senha_nova, user.email)
 
     if verify_password(dados.senha_nova, user.hashed_password):
@@ -343,8 +346,7 @@ def criar_senha_com_codigo(dados: SenhaNovaComCodigo, db: Session = Depends(get_
     user.hashed_password = hash_password(dados.senha_nova)
     login_throttle.registrar_sucesso(user)  # quem recuperou não espera o bloqueio
     user.token_version += 1                 # e quem estava dentro cai, como em trocar_senha
-    if user.email_confirmado_em is None:    # recebeu o código: o email é dela
-        user.email_confirmado_em = _agora()
+    email_confirmado.confirmar(user, db)    # recebeu o código: o email é dela
     db.commit()
     cracha = Token(access_token=create_access_token(subject=str(user.id), token_version=user.token_version))
     email = user.email
@@ -385,11 +387,46 @@ def confirmar_email(
         if codigo is None or not codigo_email.usar(codigo, db):
             db.rollback()
             raise HTTPException(status.HTTP_400_BAD_REQUEST, CODIGO_RECUSADO)
-        user.email_confirmado_em = _agora()
+        email_confirmado.confirmar(user, db)
         db.commit()
         db.refresh(user)
     return _identidade(user)
 
 
-def _agora() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+@router.post("/corrigir-email", response_model=UserOut)
+def corrigir_email(
+    dados: CorrigirEmail, request: Request,
+    db: Session = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """Quem errou o email no cadastro nunca recebe o código. Só vale
+    enquanto o email não foi confirmado. O código novo o app pede em
+    seguida: se o envio falhar, a correção já está guardada."""
+    if user.email_confirmado_em is not None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Seu email já foi confirmado.")
+    _exigir_senha_atual(user, dados.senha, "Senha incorreta.", db)
+    email = _email_aceitavel(dados.email)
+    if email == user.email.lower():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Esse já é o email da sua conta.")
+    # A resposta conta se um email tem conta, como no cadastro: mesmo freio.
+    if not cadastro_throttle.permitir(cadastro_throttle.origem_de(request), db):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            "Muitas tentativas vindas deste lugar. Tente de novo mais tarde.")
+    if _conta_do_email(email, db):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, EMAIL_REPETIDO)
+
+    try:
+        mudou = db.execute(
+            update(User).where(User.id == user.id, User.email_confirmado_em.is_(None))
+            .values(email=email).execution_options(synchronize_session=False)
+        ).rowcount
+    except IntegrityError:      # outra conta pegou o email neste instante
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, EMAIL_REPETIDO) from None
+    if not mudou:
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Seu email já foi confirmado.")
+    codigo_email.aposentar(user, db)
+    login_throttle.registrar_sucesso(user)
+    db.commit()
+    db.refresh(user)
+    return _identidade(user)

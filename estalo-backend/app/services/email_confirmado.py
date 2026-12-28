@@ -6,8 +6,9 @@ espera. A data em CONFIRMACAO_DESDE liga a regra: conta criada a partir
 dela precisa confirmar já; quem é mais antigo ganha DIAS_PARA_ANTIGOS.
 Vazia, ou sem envio de email configurado, ninguém é cobrado.
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core import fuso
@@ -47,6 +48,17 @@ def prazo(user: User) -> date | None:
     if criada >= desde:
         return criada
     return desde + timedelta(days=DIAS_PARA_ANTIGOS)
+
+
+def confirmar(user: User, db: Session) -> None:
+    """Marca como provado o email que ESTE pedido leu. Se ele foi corrigido
+    no meio do caminho, o código provou o antigo e nada muda. Sem commit."""
+    db.execute(
+        update(User)
+        .where(User.id == user.id, User.email == user.email, User.email_confirmado_em.is_(None))
+        .values(email_confirmado_em=datetime.now(timezone.utc).replace(tzinfo=None))
+        .execution_options(synchronize_session=False)
+    )
 
 
 def exigir(user_id: int, db: Session) -> None:

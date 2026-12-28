@@ -50,6 +50,13 @@ class CodigoDeConfirmacao(BaseModel):
     codigo: str = Field(max_length=12)
 
 
+class CorrigirEmail(BaseModel):
+    """Email digitado errado no cadastro. Pede a senha pelo mesmo motivo
+    do PasswordChange: o email é por onde se recupera a conta."""
+    email: str = Field(max_length=254)
+    senha: str
+
+
 class QuotaOut(BaseModel):
     """Quanto de IA a própria pessoa já usou hoje.
 

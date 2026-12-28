@@ -3,6 +3,7 @@
  * limites do código (validade, erros, envios) são testados no backend.
  */
 import { test, expect } from "@playwright/test";
+import { emailSugerido } from "../src/emailSugerido.js";
 
 const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
 const EU = { id: 1, email: "ana@estalo.dev", created_at: "2026-03-05T14:20:00", cards_por_sessao: 15 };
@@ -37,6 +38,11 @@ async function simular(page, { eu = EU, envioFalha = false } = {}) {
     if (p === "/auth/confirmar-email") {
       if (corpo.codigo !== "482913") return json({ detail: RECUSA }, 400);
       usuario = { ...usuario, pedir_confirmacao: false, confirmar_ate: null };
+      return json(usuario);
+    }
+    if (p === "/auth/corrigir-email") {
+      if (corpo.senha !== "uma senha boa") return json({ detail: "Senha incorreta." }, 400);
+      usuario = { ...usuario, email: corpo.email };
       return json(usuario);
     }
     if (p === "/auth/me") return json(usuario);
@@ -173,5 +179,89 @@ test.describe("Confirmar o email", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     const c = await campoCodigo(page).evaluate((e) => [e.scrollWidth, e.clientWidth]);
     expect(c[0], "os 6 números cabem no campo").toBeLessThanOrEqual(c[1]);
+  });
+});
+
+test.describe("Email digitado errado", () => {
+  const ERRADA = { ...EU, email: "ana@gmial.com", pedir_confirmacao: true, confirmar_ate: "2026-03-05" };
+  const sugestao = (page) => page.getByRole("button", { name: /Você quis dizer/ });
+
+  test("corrige pelo aviso, com a sugestão e a senha, e confirma", async ({ page }) => {
+    const pedidos = await logado(page, { eu: ERRADA });
+    await expect(page.locator(".aviso-confirmar")).toContainText("ana@gmial.com");
+    await botao(page, "Confirmar agora").click();
+    await botao(page, "Não é esse email? Corrigir").click();
+    const dialogo = page.getByRole("dialog", { name: "Corrigir o email" });
+    await expect(dialogo.getByLabel("Email certo")).toBeFocused();
+    await sugestao(page).click();
+    await expect(dialogo.getByLabel("Email certo")).toHaveValue("ana@gmail.com");
+    await expect(sugestao(page)).toHaveCount(0);
+
+    const senha = dialogo.getByLabel("Sua senha do Estalo", { exact: true });
+    await senha.fill("outra");
+    await botao(page, "Salvar e enviar código").click();
+    await expect(page.getByRole("alert")).toHaveText("Senha incorreta.");
+    await senha.fill("uma senha boa");
+    await botao(page, "Salvar e enviar código").click();
+
+    await expect(page.locator(".auth-ok")).toContainText("Email corrigido");
+    await expect(page.getByRole("dialog")).toContainText("Mandamos um código para ana@gmail.com");
+    expect(pedidos.slice(-2)).toEqual([
+      { p: "/auth/corrigir-email", corpo: { email: "ana@gmail.com", senha: "uma senha boa" } },
+      { p: "/auth/confirmar-email/enviar", corpo: null },
+    ]);
+    await campoCodigo(page).fill("482913");
+    await botao(page, "Confirmar").click();
+    await expect(page.locator(".aviso-confirmar")).toHaveCount(0);
+  });
+
+  test("se o código não sai, a correção vale e dá pra pedir outro na hora", async ({ page }) => {
+    await logado(page, { eu: ERRADA });
+    await botao(page, "Confirmar agora").click();
+    await botao(page, "Não é esse email? Corrigir").click();
+    await page.route("**/auth/confirmar-email/enviar*", (r) => r.fulfill({
+      status: 503, contentType: "application/json", body: JSON.stringify({ detail: "Não conseguimos enviar o email agora." }),
+    }));
+    await page.getByLabel("Email certo").fill("ana@gmail.com");
+    await page.getByLabel("Sua senha do Estalo", { exact: true }).fill("uma senha boa");
+    await botao(page, "Salvar e enviar código").click();
+    await expect(page.getByRole("alert")).toContainText("Email corrigido, mas o código não saiu.");
+    await expect(page.getByRole("dialog")).toContainText("ana@gmail.com");
+    await expect(botao(page, "Enviar outro código")).toBeEnabled();
+  });
+
+  test("sugere no cadastro, não no login, e dá pra ignorar", async ({ page }) => {
+    const pedidos = await simular(page);
+    await page.getByPlaceholder("voce@email.com").fill("ana@gmial.com");
+    await page.waitForTimeout(800);
+    await expect(sugestao(page)).toHaveCount(0);
+    await botao(page, "Criar conta").click();
+    await expect(sugestao(page)).toBeVisible();
+    await page.locator(".campo-senha input").fill("uma senha boa");
+    await botao(page, "Criar conta e entrar").click();
+    await expect(page.locator(".primeiro-uso")).toBeVisible();
+    expect(pedidos.find((x) => x.p === "/auth/register").corpo.email).toBe("ana@gmial.com");
+  });
+
+  test("só sugere quando é um deslize de um endereço conhecido", () => {
+    for (const d of ["gmial.com", "gmai.com", "gmaill.com", "gnail.com", "gmail.con", "gmail.co", "Gmail.cm"]) {
+      expect(emailSugerido(`ana@${d}`), d).toBe("ana@gmail.com");
+    }
+    expect(emailSugerido("ana@hotmial.com")).toBe("ana@hotmail.com");
+    for (const e of ["ana@gmail.com", "ana@mail.com", "ana@email.com", "ana@ymail.com", "ana@yahoo.com.br",
+      "ana@yahoo.com.ar", "ana@empresa.com.br", "ana@", "ana", "", "a@b@gmial.com"]) {
+      expect(emailSugerido(e), e).toBe("");
+    }
+  });
+
+  test("cabe no celular", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await logado(page, { eu: { ...ERRADA, email: "ana.maria.de.souza.albuquerque@gmial.com" } });
+    await botao(page, "Confirmar agora").click();
+    await botao(page, "Não é esse email? Corrigir").click();
+    await expect(sugestao(page)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    const m = await page.locator(".modal-painel").evaluate((e) => [e.scrollWidth, e.clientWidth]);
+    expect(m[0]).toBeLessThanOrEqual(m[1]);
   });
 });

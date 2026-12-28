@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { api, token } from "../api.js";
 import CampoSenha from "../components/CampoSenha.jsx";
 import EsqueciSenha from "../components/EsqueciSenha.jsx";
+import SugestaoEmail from "../components/SugestaoEmail.jsx";
 import { mensagemAmigavel } from "../erros.js";
 import { TAMANHO_MINIMO_SENHA, validarSenha } from "../senha.js";
 
@@ -106,6 +107,7 @@ export default function Auth({ aoEntrar }) {
               required
             />
           </label>
+          {modo === "cadastro" && <SugestaoEmail email={email} aoUsar={setEmail} />}
 
           <CampoSenha
             rotulo="Senha"

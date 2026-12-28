@@ -276,6 +276,9 @@ export const api = {
   // Devolve o UserOut inteiro, como salvarPreferencias.
   confirmarEmail: (codigo) => request("/auth/confirmar-email", { method: "POST", body: { codigo } }),
 
+  // Só enquanto o email não foi confirmado. Devolve o UserOut inteiro.
+  corrigirEmail: (email, senha) => request("/auth/corrigir-email", { method: "POST", body: { email, senha } }),
+
   // Quanto de IA esta conta já usou hoje. Antes disso o usuário só
   // descobria o limite batendo nele (ver QuotaLimitModal).
   minhaCota: () => request("/auth/me/quota"),

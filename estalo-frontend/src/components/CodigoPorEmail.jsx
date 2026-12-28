@@ -10,14 +10,15 @@ const ESPERA_S = 30;
  * nova e pra confirmar o email.
  *
  * `aoEnviar(codigo)` e `aoReenviar()` devolvem promessas; a frase do erro
- * que lançarem aparece aqui.
+ * que lançarem aparece aqui. `avisoInicial` e `erroInicial` contam o que
+ * acabou de acontecer; com erro no envio, dá pra pedir outro na hora.
  */
-export default function CodigoPorEmail({ rotuloBotao, aoEnviar, aoReenviar, children }) {
+export default function CodigoPorEmail({ rotuloBotao, aoEnviar, aoReenviar, avisoInicial = "", erroInicial = "", children }) {
   const [codigo, setCodigo] = useState("");
-  const [erro, setErro] = useState("");
-  const [aviso, setAviso] = useState("");
+  const [erro, setErro] = useState(erroInicial);
+  const [aviso, setAviso] = useState(avisoInicial);
   const [ocupado, setOcupado] = useState(false);
-  const [espera, setEspera] = useState(ESPERA_S);
+  const [espera, setEspera] = useState(erroInicial ? 0 : ESPERA_S);
   const idErro = useId();
   const esperando = espera > 0;
 

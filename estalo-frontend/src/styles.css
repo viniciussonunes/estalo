@@ -359,6 +359,24 @@ body {
   margin-bottom: 1rem;
 }
 .modal-confirmar { max-width: 400px; }
+.botao-texto.link-corrigir { display: block; min-height: 44px; margin: -0.9rem 0 0.3rem; padding-inline: 0; text-align: left; color: var(--violeta); font-weight: 500; }
+.sugestao-email {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: -0.4rem 0 1rem;
+  padding: 0.5rem 0.8rem;
+  border: 0;
+  border-radius: 9px;
+  background: var(--violeta-suave);
+  color: var(--tinta);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sugestao-email b { color: var(--violeta); font-weight: 600; }
 
 .aviso-confirmar {
   display: flex;
@@ -373,6 +391,7 @@ body {
 }
 .aviso-confirmar-texto { flex: 1 1 15rem; min-width: 0; font-size: 0.9rem; line-height: 1.45; }
 .aviso-confirmar-texto b { display: block; font-weight: 600; }
+.aviso-confirmar-email { display: block; font-weight: 500; overflow-wrap: anywhere; }
 .aviso-confirmar .botao-principal { width: auto; min-height: 44px; padding-inline: 1.1rem; }
 .conta-conteudo .aviso-confirmar { margin: 1rem 0 0; }
 

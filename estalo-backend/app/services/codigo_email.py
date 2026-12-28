@@ -37,8 +37,9 @@ def _agora() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _resumo(user_id: int, motivo: str, codigo: str) -> str:
-    return hmac.new(settings.SECRET_KEY.encode(), f"codigo:{user_id}:{motivo}:{codigo}".encode(),
+def _resumo(user: User, motivo: str, codigo: str) -> str:
+    """O email entra na conta: código mandado pro antigo não prova o novo."""
+    return hmac.new(settings.SECRET_KEY.encode(), f"codigo:{user.id}:{user.email}:{motivo}:{codigo}".encode(),
                     hashlib.sha256).hexdigest()
 
 
@@ -64,7 +65,8 @@ def tem_codigo_vivo(user: User, motivo: str, db: Session) -> bool:
 def _pode_enviar(user: User, motivo: str, origem: str, db: Session) -> bool:
     agora = _agora()
     ultimo = _ultimo(user.id, motivo, db)
-    if ultimo and ultimo.em > agora - timedelta(seconds=ESPERA_S):
+    # Código aposentado não faz esperar: quem corrigiu o email recebe já.
+    if ultimo and ultimo.usado_em is None and ultimo.em > agora - timedelta(seconds=ESPERA_S):
         return False
     total = db.query(func.count(CodigoEmail.id))
     if total.filter(CodigoEmail.user_id == user.id).scalar() >= MAX_POR_DIA:
@@ -86,7 +88,7 @@ def mandar(user: User, motivo: str, origem: str, db: Session) -> bool:
         db.commit()
         return False
     codigo = f"{secrets.randbelow(1_000_000):06d}"
-    linha = CodigoEmail(user_id=user.id, motivo=motivo, resumo=_resumo(user.id, motivo, codigo),
+    linha = CodigoEmail(user_id=user.id, motivo=motivo, resumo=_resumo(user, motivo, codigo),
                         origem=origem, em=_agora())
     db.add(linha)
     email = user.email
@@ -102,6 +104,13 @@ def mandar(user: User, motivo: str, origem: str, db: Session) -> bool:
     return True
 
 
+def aposentar(user: User, db: Session) -> None:
+    """O email mudou: os códigos já enviados param de valer. Continuam
+    contando no limite do dia. Sem commit."""
+    db.query(CodigoEmail).filter(CodigoEmail.user_id == user.id, CodigoEmail.usado_em.is_(None)).update(
+        {CodigoEmail.usado_em: _agora()}, synchronize_session=False)
+
+
 def conferir(user: User, motivo: str, codigo: str, db: Session) -> CodigoEmail | None:
     """O código certo e vivo, ou None. Errar gasta uma tentativa."""
     digitos = "".join(c for c in codigo if c in "0123456789")
@@ -115,7 +124,7 @@ def conferir(user: User, motivo: str, codigo: str, db: Session) -> CodigoEmail |
         .filter(CodigoEmail.id == c.id, CodigoEmail.usado_em.is_(None), CodigoEmail.tentativas < MAX_ERROS)
         .update({CodigoEmail.tentativas: CodigoEmail.tentativas + 1}, synchronize_session=False)
     )
-    certo = bool(coube) and hmac.compare_digest(c.resumo, _resumo(user.id, motivo, digitos))
+    certo = bool(coube) and hmac.compare_digest(c.resumo, _resumo(user, motivo, digitos))
     if certo:  # acerto não gasta: a senha nova ainda vem num segundo pedido
         db.query(CodigoEmail).filter(CodigoEmail.id == c.id).update(
             {CodigoEmail.tentativas: CodigoEmail.tentativas - 1}, synchronize_session=False)
