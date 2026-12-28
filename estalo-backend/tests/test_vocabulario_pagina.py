@@ -475,3 +475,32 @@ def test_vizinha_com_forma_de_frase_nao_engana_a_conferencia():
     # A IA explicou "repositories" mas pôs a frase inteira (com "actually") nas formas.
     dado = {"palavra": "repository", "na_pagina": [FRASE_LONGA]}
     assert not servico._e_a_palavra_tocada(dado, "actually")
+
+
+# "fi" que o PDF copia como um sinal só (print do usuário, 2026-12-27).
+@pytest.mark.parametrize("bruto, arrumado", [
+    ("mobile \ue001rst is. API \ue001rst means", "mobile first is. API first means"),
+    ("a work\ufffdow, no e\ufffdort, the of\ufffdce", "a workflow, no effort, the office"),   # mesmo código, letras diferentes
+    ("ﬁnd the ﬂow", "find the flow"),
+    ("cuto\x02 is o\x02", "cutoff is off"),
+    ("\ue001rst \ue001zzle", "first fizzle"),               # a conhecida ensina a desconhecida
+    ("\uf0b7 item \uf0b7Item", "\uf0b7 item \uf0b7Item"),   # marcador de lista
+    ("a \ue001zzle", "a \ue001zzle"),                       # sem pista, não inventa
+    ("signi\ue001- cant", "significant"),
+    ("linha\n\toutra", "linha\n\toutra"),
+])
+def test_arrumar_ligadura_perdida_do_pdf(bruto, arrumado):
+    assert servico.arrumar_texto_do_pdf(bruto) == arrumado
+
+
+def test_pagina_e_card_ja_salvos_com_o_sinal_quebrado_aparecem_certos(client, auth, ia, db_session):
+    deck = _deck_com_pagina(client, auth, ia)
+    from app.models import Deck
+    db_session.get(Deck, deck["id"]).pagina_texto = PAGINA + " These days mobile \ue001rst is popular."
+    card = db_session.query(Card).filter(Card.deck_id == deck["id"]).order_by(Card.id).first()
+    trecho = {**card.vocab["trecho"], "en": card.vocab["trecho"]["en"] + " The \ue001rst one."}
+    card.vocab = {**card.vocab, "trecho": trecho, "frases": [trecho, *card.vocab["frases"][1:]]}
+    db_session.commit()
+    assert "mobile first is" in client.get(f"/vocabulario/decks/{deck['id']}/leitura", headers=auth).json()["texto"]
+    mostrado = client.get(f"/vocabulario/decks/{deck['id']}/proximo", headers=auth).json()["card"]
+    assert mostrado["frase"]["en"].endswith("The first one.")

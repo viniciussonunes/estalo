@@ -593,3 +593,21 @@ test("ler a página: expressão do deck que quebra de linha fica no fluxo do tex
   }));
   expect(esq - parEsq).toBeGreaterThan(40);
 });
+
+test("no celular, o tocador da página cabe inteiro na tela", async ({ page }) => {
+  await vozFalsa(page);
+  for (const width of [340, 384]) {
+    await page.setViewportSize({ width, height: 760 });
+    await abrir(page);
+    await abrirDeck(page);
+    await page.getByRole("button", { name: "📖 Ler a página" }).click();
+    const player = page.getByRole("region", { name: "Ouvir a página" });
+    for (const alvo of [player.getByRole("button", { name: "1x", exact: true }), player.locator(".vc-pg-player-prog")]) {
+      const c = await alvo.boundingBox();
+      expect(c.x + c.width).toBeLessThanOrEqual(width - 12);
+    }
+    // O texto do meio não pode ser cortado nem vazar pra baixo da velocidade.
+    expect(await player.locator(".vc-pg-player-pos").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    if (process.env.FOTO) await page.screenshot({ path: `${process.env.FOTO}/tocador-${width}.png` });
+  }
+});

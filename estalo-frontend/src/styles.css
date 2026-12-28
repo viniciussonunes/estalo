@@ -4108,7 +4108,7 @@ kbd {
   font: inherit; font-size: .9rem; font-weight: 600; padding: .5rem .95rem; cursor: pointer; }
 .vc-pg-player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 19; background: var(--superficie); border-top: 1px solid var(--borda);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, .1); padding: .65rem 1rem calc(.75rem + env(safe-area-inset-bottom, 0px));
-  display: grid; gap: .5rem; }
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .vc-pg-player > * { width: 100%; max-width: 720px; margin: 0 auto; }
 .vc-pg-player-prog { height: 4px; border-radius: 2px; background: var(--borda); overflow: hidden; }
 .vc-pg-player-prog span { display: block; height: 100%; background: var(--violeta); transition: width .3s; }
@@ -4120,7 +4120,7 @@ kbd {
 .vc-pg-player-btn.play svg { width: 24px; height: 24px; }
 .vc-pg-player-btn:disabled { opacity: .35; cursor: default; }
 .vc-pg-player-btn:focus-visible, .vc-pg-player-vel button:focus-visible, .vc-pg-player-voz select:focus-visible { outline: 2px solid var(--violeta); outline-offset: 2px; }
-.vc-pg-player-pos { flex: 1; min-width: 0; font-size: .88rem; color: var(--tinta-suave); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vc-pg-player-pos { flex: 1; min-width: 0; font-size: .88rem; color: var(--tinta-suave); line-height: 1.25; }
 .vc-pg-player-pos b { color: var(--tinta); }
 .vc-pg-player-vel { flex: none; display: flex; border: 1px solid var(--borda); border-radius: 999px; overflow: hidden; }
 .vc-pg-player-vel button { border: 0; background: none; color: var(--tinta); font: inherit; font-size: .85rem; font-weight: 600; padding: 0 .65rem; height: 36px; cursor: pointer; }
@@ -4128,6 +4128,13 @@ kbd {
 .vc-pg-player-voz { display: flex; align-items: center; gap: .5rem; font-size: .8rem; color: var(--tinta-suave); }
 .vc-pg-player-voz select { flex: 1; min-width: 0; font: inherit; font-size: 16px; color: var(--tinta); background: var(--papel);
   border: 1px solid var(--borda); border-radius: 8px; padding: .25rem .5rem; }
+/* Celular: o texto sobe pra uma linha só dele; no meio dos botões não cabe. */
+@media (max-width: 460px) {
+  .vc-pg-player-linha { flex-wrap: wrap; row-gap: .4rem; }
+  .vc-pg-player-pos { order: -1; flex: 1 0 100%; }
+  .vc-pg-player-vel { margin-left: auto; }
+  .vc-pg-com-voz .vc-pg-dica-palavra { bottom: calc(10.2rem + env(safe-area-inset-bottom, 0px)); }
+}
 @media (prefers-reduced-motion: reduce) { .vc-pg-frase, .vc-pg-player-prog span { transition: none; } }
 /* Dicionário global das palavras tocadas: selo só quando houve espera, e o
    link discreto pra pedir o sentido desta frase. */

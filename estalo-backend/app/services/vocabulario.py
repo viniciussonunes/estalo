@@ -27,7 +27,7 @@ from fsrs import Card as CartaoFSRS
 from fsrs import Rating, Scheduler, State
 from sqlalchemy.orm import Session
 
-from app.services import ai
+from app.services import ai, ligaduras
 from app.services.ai import IAError, _chamar_ia, _limpar_json
 
 # ---------------------------------------------------------------------------
@@ -269,9 +269,12 @@ _QUEBRA_PDF = re.compile(r"([A-Za-z]{2,})(?:[-\u2010\u2011]\s+|\u00ad\s*)([a-z]+
 
 
 def arrumar_texto_do_pdf(texto: str) -> str:
+    # Primeiro o "fi" que virou um sinal só: a hifenização precisa das letras.
+    texto = ligaduras.abrir(texto)
+
     def juntar(m: re.Match) -> str:
         return m.group(0) if m.group(2) in _NAO_JUNTAR else m.group(1) + m.group(2)
-    return _QUEBRA_PDF.sub(juntar, texto or "")
+    return _QUEBRA_PDF.sub(juntar, texto)
 
 
 _HIFEN_SEM_ESPACO = re.compile(r"\b([A-Za-z]{2,})-([a-z]{2,})\b")

@@ -24,7 +24,7 @@ from app.models.review_history import ReviewHistory
 from app.routers.decks import _validar_pasta
 from app.routers.study import _agora_utc, _data_no_fuso
 from app.schemas.deck import DeckOut
-from app.services import dicionario
+from app.services import dicionario, ligaduras
 from app.services.ai import IAError
 from app.services.vocabulario import (
     MAX_PALAVRAS, MAX_TOCADA, PAGINA_MAX_CARACTERES, PAGINA_MIN_CARACTERES, analisar_pagina,
@@ -443,6 +443,8 @@ def proximo(
                 frase, modo = candidata, produzir
                 break
     do_livro = bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en")
+    # Card salvo com o sinal quebrado do PDF na frase do livro.
+    frase = {**frase, "en": ligaduras.abrir(frase["en"])}
     if deck.pagina_palavras is not None:
         frase = {**frase, "en": juntar_hifen_pela_pagina(frase["en"], arrumar_texto_do_pdf(deck.pagina_texto))}
 
