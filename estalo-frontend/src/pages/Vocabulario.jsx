@@ -389,7 +389,7 @@ function BalaoPalavra({ tocada, alvo, caixa, aoFechar, aoAdicionar, aoOutroSenti
         : <p className="vc-balao-trad">{tocada.item ? tocada.item.traducao : "Traduzindo…"}</p>}
       <SeloOrigem item={tocada.item} />
       {tocada.adicionada ? (
-        <p className="vc-balao-ok">✓ No deck: entra na próxima revisão.</p>
+        <p className="vc-balao-ok">✓ No deck: é uma das próximas de hoje.</p>
       ) : tocada.item && (
         <button type="button" className="vc-balao-add" onClick={aoAdicionar} disabled={tocada.adicionando}>
           {tocada.adicionando ? textoAdicionando(tocada.item) : "+ Não sei esta · adicionar"}
@@ -546,7 +546,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
     const atual = tocada;
     setTocada({ ...atual, adicionando: true });
     try {
-      await api.adicionarPalavras(deck.id, [atual.item]);
+      await api.adicionarPalavras(deck.id, [atual.item], true);
       esquecerExplicada(deck.id, atual.texto);
       setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, adicionada: true } : t));
     } catch (err) {
@@ -1516,7 +1516,7 @@ export function LerPagina({ deck, aoVoltar }) {
     const atual = tocada;
     setTocada({ ...atual, adicionando: true, erro: "" });
     try {
-      await api.adicionarPalavras(deck.id, [atual.item]);
+      await api.adicionarPalavras(deck.id, [atual.item], true);
       esquecerExplicada(deck.id, atual.texto);
       await carregar();
       setTocada((t) => (t?.texto === atual.texto ? { ...t, adicionando: false, adicionada: true } : t));
@@ -1637,7 +1637,7 @@ export function LerPagina({ deck, aoVoltar }) {
           </div>
           {tocada.erro && <p className="erro vc-pg-dp-erro">{tocada.erro}</p>}
           {tocada.adicionada ? (
-            <p className="vc-pg-dp-ok">✓ Adicionada ao deck. Entra na sua próxima revisão, com esta frase do livro.</p>
+            <p className="vc-pg-dp-ok">✓ Adicionada. Já pode estudar hoje, com esta frase do livro.</p>
           ) : tocada.item && (
             <button type="button" className="botao-principal vc-pg-dp-add" onClick={adicionar} disabled={tocada.adicionando}>
               {tocada.adicionando ? textoAdicionando(tocada.item) : "Não sei esta · adicionar ao deck"}

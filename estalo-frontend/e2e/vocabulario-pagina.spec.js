@@ -89,6 +89,7 @@ async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoA
     if (p === `/vocabulario/decks/${DECK.id}/palavras`) {
       if (palavrasMs) await new Promise((r) => setTimeout(r, palavrasMs));
       ref.adicionadas.push(...req.postDataJSON().itens);
+      ref.hoje = req.postDataJSON().hoje;
       return json({ adicionadas: 1, repetidas: 0 });
     }
     if (p === `/vocabulario/decks/${DECK.id}/leitura`) {
@@ -252,8 +253,9 @@ test("ler a página: tocar numa palavra fora do deck explica e adiciona", async 
   expect(ref.explicar).toEqual([{ palavra: "pitfall" }]);
 
   await dica.getByRole("button", { name: "Não sei esta · adicionar ao deck" }).click();
-  await expect(dica).toContainText("Adicionada ao deck");
+  await expect(dica).toContainText("Já pode estudar hoje");
   expect(ref.adicionadas.map((i) => i.palavra)).toEqual(["pitfall"]);
+  expect(ref.hoje).toBe(true);
   expect(ref.adicionadas[0].trecho.en).toBe("The first **pitfall** is stale data.");
   // A leitura recarregou: agora ela é do deck, tracejada, e o topo conta.
   await expect(page.locator(".vc-pg-palavra.falta")).toHaveText(["pitfall", "stale"]);
@@ -365,8 +367,9 @@ test("revisão: tocar numa palavra da frase abre o balão em cima dela e adicion
   expect(w.y - (b.y + b.height)).toBeLessThan(20);
 
   await balao.getByRole("button", { name: "+ Não sei esta · adicionar" }).click();
-  await expect(balao).toContainText("No deck");
+  await expect(balao).toContainText("é uma das próximas de hoje");
   expect(ref.adicionadas.map((i) => i.palavra)).toEqual(["pitfall"]);
+  expect(ref.hoje).toBe(true);
 
   // Tocar fora fecha; o card segue normal (espaço mostra, botões visíveis).
   await page.locator(".vc-palavra").click();
@@ -552,7 +555,7 @@ test("dicionário: adicionar avisa que está traduzindo a frase do livro", async
   const dica = page.getByRole("dialog", { name: "pitfall" });
   await dica.getByRole("button", { name: "Não sei esta · adicionar ao deck" }).click();
   await expect(dica.getByRole("button", { name: "Traduzindo a frase do livro…" })).toBeVisible();
-  await expect(dica).toContainText("Adicionada ao deck");
+  await expect(dica).toContainText("Já pode estudar hoje");
   expect(ref.adicionadas[0].trecho_pendente).toBe("The first **pitfall** is stale data.");
 });
 

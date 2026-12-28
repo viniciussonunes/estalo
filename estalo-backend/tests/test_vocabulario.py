@@ -243,3 +243,43 @@ def test_asterisco_so_sobrevive_na_frase_em_ingles(client, auth, monkeypatch):
     assert r["alerta"] == "Falso cognato: não é 'pretender' (isso é intend)."
     assert r["frases"][0]["pt"] == "Ela fingiu que estava tudo bem."
     assert "**pretend**" in r["frases"][0]["en"]
+
+
+# ---------------------------------------------------------------- palavra tocada
+
+def _adicionar(client, auth, deck_id, *palavras, **extra):
+    r = client.post(f"/vocabulario/decks/{deck_id}/palavras", headers=auth,
+                    json={"itens": [_item(p) for p in palavras], **extra})
+    assert r.status_code == 200, r.text
+
+
+def test_palavra_tocada_entra_hoje_mesmo_com_o_limite_gasto(client, auth, relogio):
+    deck = _criar(client, auth, palavras=("a1", "b2"), novas_por_dia=1)["id"]
+    _responder(client, auth, _proximo(client, auth, deck)["card"]["card_id"], 4)
+    assert _proximo(client, auth, deck)["concluido"] is True       # limite do dia gasto
+
+    _adicionar(client, auth, deck, "requirements", hoje=True)
+    p = _proximo(client, auth, deck)
+    assert p["card"]["palavra"] == "requirements" and p["card"]["nova"] is True
+    assert p["contadores"]["novas"] == 1
+    _responder(client, auth, p["card"]["card_id"], 4)
+    assert _proximo(client, auth, deck)["concluido"] is True
+
+
+def test_palavra_tocada_passa_na_frente_e_nao_gasta_o_limite(client, auth, relogio):
+    deck = _criar(client, auth, palavras=("a1", "b2", "c3"), novas_por_dia=1)["id"]
+    _responder(client, auth, _proximo(client, auth, deck)["card"]["card_id"], 4)
+    relogio["avancar"](days=60)                                    # a1 vence de novo
+    _adicionar(client, auth, deck, "requirements", hoje=True)
+    p = _proximo(client, auth, deck)
+    assert p["card"]["palavra"] == "requirements"                  # antes da revisão e de b2
+    _responder(client, auth, p["card"]["card_id"], 4)
+    p = _proximo(client, auth, deck)
+    assert p["card"]["palavra"] == "a1"
+    assert p["contadores"] == {"novas": 1, "aprendendo": 0, "revisar": 1}   # b2 mantém a vaga
+
+
+def test_lista_adicionada_de_uma_vez_respeita_o_limite(client, auth, relogio):
+    deck = _criar(client, auth, palavras=("a1",), novas_por_dia=1)["id"]
+    _adicionar(client, auth, deck, "b2", "c3")
+    assert _proximo(client, auth, deck)["contadores"]["novas"] == 1

@@ -380,8 +380,9 @@ export const api = {
       method: "POST",
       body: { card_id: cardId, frase_en: frase.en, frase_pt: frase.pt, resposta, modo },
     }),
-  adicionarPalavras: (deckId, itens) =>
-    request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens } }),
+  // hoje = palavra tocada: passa na frente e não gasta o limite de novas do dia.
+  adicionarPalavras: (deckId, itens, hoje = false) =>
+    request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens, hoje } }),
   proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),
 
   renomearDeck: (id, title) =>

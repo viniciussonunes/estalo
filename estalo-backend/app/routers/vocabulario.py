@@ -268,6 +268,9 @@ def criar_deck(
 
 class AdicionarPedido(BaseModel):
     itens: list[ItemVocab] = Field(min_length=1, max_length=200)
+    # A pessoa tocou na palavra e quis aprender: estuda hoje (ver proximo).
+    # A lista colada de uma vez não manda isto, senão furaria o limite.
+    hoje: bool = False
 
 
 class AdicionarResposta(BaseModel):
@@ -275,7 +278,8 @@ class AdicionarResposta(BaseModel):
     repetidas: int
 
 
-def _salvar_palavras(deck: Deck, itens: list[ItemVocab], ja_tem: set[str], db: Session) -> int:
+def _salvar_palavras(deck: Deck, itens: list[ItemVocab], ja_tem: set[str], db: Session,
+                     hoje: bool = False) -> int:
     """Grava as palavras que o deck ainda não tem (sem diferenciar
     maiúsculas). Devolve quantas entraram."""
     novas = 0
@@ -289,7 +293,7 @@ def _salvar_palavras(deck: Deck, itens: list[ItemVocab], ja_tem: set[str], db: S
             back=item.traducao.strip(),
             source="ai",
             deck_id=deck.id,
-            vocab=item.model_dump(exclude={"trecho_pendente"}),
+            vocab=item.model_dump(exclude={"trecho_pendente"}) | ({"escolhida": True} if hoje else {}),
             content_hash=calcular_content_hash(item.palavra, item.traducao),
         ))
         novas += 1
@@ -306,7 +310,7 @@ def adicionar_palavras(
     deck = _deck_vocab(deck_id, user_id, db)
     ja_tem = {f.lower() for (f,) in db.query(Card.front).filter(Card.deck_id == deck.id)}
     itens = _traduzir_pendentes(deck, pedido.itens, ja_tem, user_id, db)
-    adicionadas = _salvar_palavras(deck, itens, ja_tem, db)
+    adicionadas = _salvar_palavras(deck, itens, ja_tem, db, pedido.hoje)
     db.commit()
     return AdicionarResposta(adicionadas=adicionadas, repetidas=len(pedido.itens) - adicionadas)
 
@@ -366,14 +370,17 @@ def proximo(
         .all()
     )
 
-    novas, aprendendo, revisar = [], [], []
+    # "escolhida" = tocada e adicionada pela pessoa. Passa na frente e não
+    # gasta o limite de novas do dia, que é o ritmo das palavras do deck.
+    escolhidas, novas, aprendendo, revisar = [], [], [], []
     novas_hoje = 0
     for card, review in linhas:
+        escolhida = bool((card.vocab or {}).get("escolhida"))
         if review is None:
-            novas.append((card, None))
+            (escolhidas if escolhida else novas).append((card, None))
             continue
         introduzida = _desde((review.fsrs or {}).get("introduzido_em"))
-        if introduzida and introduzida >= inicio_do_dia:
+        if introduzida and introduzida >= inicio_do_dia and not escolhida:
             novas_hoje += 1
         if em_aprendizado(review.fsrs):
             aprendendo.append((card, review))
@@ -384,14 +391,17 @@ def proximo(
     novas = novas[:vagas]
     aprendendo.sort(key=lambda cr: cr[1].due_date)
     revisar.sort(key=lambda cr: cr[1].due_date)
-    contadores = Contadores(novas=len(novas), aprendendo=len(aprendendo), revisar=len(revisar))
+    contadores = Contadores(novas=len(escolhidas) + len(novas), aprendendo=len(aprendendo), revisar=len(revisar))
     pagina = _resumo_pagina(deck, linhas)
 
-    # Ordem: passo de minutos que já venceu > revisão do dia > palavra nova
+    # Ordem: passo de minutos que já venceu > palavra que a pessoa acabou
+    # de escolher > revisão do dia > palavra nova
     # > passo de minutos que vence logo (até 20 min).
     escolhido = None
     if aprendendo and aprendendo[0][1].due_date <= agora:
         escolhido = aprendendo[0]
+    elif escolhidas:
+        escolhido = escolhidas[0]
     elif revisar:
         escolhido = revisar[0]
     elif novas:
