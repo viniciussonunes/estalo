@@ -41,8 +41,11 @@ def prazo(user: User) -> date | None:
     desde = _desde()
     if desde is None or not pedir(user):
         return None
-    if user.created_at.date() >= desde:
-        return user.created_at.date()
+    # created_at é UTC; o dia que vale é o mesmo da cota (Brasília). Sem
+    # converter, conta criada depois das 21h nasceria "amanhã".
+    criada = user.created_at.replace(tzinfo=fuso.UTC).astimezone(fuso.FUSO_DA_COTA).date()
+    if criada >= desde:
+        return criada
     return desde + timedelta(days=DIAS_PARA_ANTIGOS)
 
 

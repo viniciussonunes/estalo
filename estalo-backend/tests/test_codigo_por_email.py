@@ -1,7 +1,7 @@
 """Recuperar a senha e confirmar o email. O envio é simulado; o resto é de verdade."""
 import re
 import smtplib
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -253,3 +253,10 @@ def test_o_app_recebe_403_com_a_frase_e_nao_limite_diario(client, caixa, ana, mo
 def test_senha_de_app_colada_com_quebra_de_linha(monkeypatch):
     monkeypatch.setattr(settings, "GMAIL_SENHA_APP", " abcd efgh\u00a0ijkl\nmnop\n")
     assert correio._senha() == "abcdefghijklmnop"
+
+
+def test_conta_criada_a_noite_conta_no_dia_de_brasilia(client, caixa, ana, db_session, monkeypatch):
+    user = db_session.query(User).one()
+    user.created_at = datetime(2026, 12, 28, 0, 30)      # 21h30 do dia 27 em Brasília
+    monkeypatch.setattr(settings, "CONFIRMACAO_DESDE", "2026-12-27")
+    assert email_confirmado.prazo(user).isoformat() == "2026-12-27"
