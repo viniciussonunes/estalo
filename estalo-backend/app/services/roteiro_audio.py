@@ -493,6 +493,7 @@ def gerar_roteiro(
             timeout=restante,
             instrucao_sistema=INSTRUCAO,
             orcamento_thinking=ORCAMENTO_THINKING,
+            recurso="podcast_roteiro",
         )
         try:
             return _validar(json.loads(_limpar_json(bruto)))

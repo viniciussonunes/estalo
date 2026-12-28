@@ -98,6 +98,7 @@ def explicar_card(card_front: str, card_back: str, user_id: int, db: Session, ti
     mensagem = _montar_mensagem_usuario(card_front, card_back)
     return _chamar_ia(
         mensagem, user_id, db, timeout=timeout, instrucao_sistema=PERSONA_TUTOR, model=TUTOR_MODEL,
+        recurso="tutor_texto",
     )
 
 
@@ -160,6 +161,7 @@ def explicar_conceito_breve(
     return _chamar_ia(
         mensagem, user_id, db, timeout=timeout,
         instrucao_sistema=PERSONA_EXPLICACAO_BREVE, model=TUTOR_MODEL,
+        recurso="tutor_conceito",
     )
 
 
@@ -270,6 +272,7 @@ def analisar_feedback(
     bruto = _chamar_ia(
         _montar_prompt_analise_feedback(user_attempt, correct_answer, context),
         user_id, db, timeout=timeout, instrucao_sistema=PERSONA_ANALISE_FEEDBACK,
+        recurso="tutor_feedback",
     )
 
     try:

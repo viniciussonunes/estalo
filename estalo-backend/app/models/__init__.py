@@ -17,11 +17,12 @@ from app.models.review_history import ReviewHistory
 from app.models.study_session import StudySession
 from app.models.user import User
 from app.models.user_quota import UserQuota
+from app.models.uso_ia import UsoIA
 
 __all__ = [
     "DicionarioPalavra",
     "User", "Folder", "Deck", "Card", "Review", "ReviewHistory",
     "StudySession", "ImportStagingCard", "UserQuota",
     "ExplanationCache", "ExplanationLog", "DeckAudio", "GravacaoAudio",
-    "Notificacao",
+    "Notificacao", "UsoIA",
 ]

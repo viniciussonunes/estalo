@@ -221,6 +221,7 @@ def traduzir_trechos(frases: list[str], user_id: int, db: Session) -> list[str]:
     bruto = _chamar_ia(
         json.dumps(limpas, ensure_ascii=False), user_id, db, timeout=25,
         instrucao_sistema=_INSTRUCAO_TRADUZIR, desabilitar_thinking=True, model=MODELO_TOCADA,
+        recurso="dicionario_traducao",
     )
     try:
         saida = json.loads(_limpar_json(bruto))

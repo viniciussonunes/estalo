@@ -104,7 +104,7 @@ def explicar_erro(
         return ExplanationOut(explanation=cache.texto_explicacao_atual, versao=cache.versao)
 
     prompt = _montar_prompt_nova_explicacao(card_front, card_back, alternativa_escolhida)
-    texto = _chamar_ia(prompt, user_id, db, instrucao_sistema=PERSONA_TUTOR, model=TUTOR_MODEL)
+    texto = _chamar_ia(prompt, user_id, db, instrucao_sistema=PERSONA_TUTOR, model=TUTOR_MODEL, recurso="por_que_errei")
 
     novo = ExplanationCache(
         card_id=card_id,
@@ -156,7 +156,7 @@ def refinar_explicacao(
     prompt = _montar_prompt_refinamento(
         card_front, card_back, cache.alternativa_escolhida, cache.texto_explicacao_atual, motivo,
     )
-    texto_novo = _chamar_ia(prompt, user_id, db, instrucao_sistema=PERSONA_TUTOR, model=TUTOR_MODEL)
+    texto_novo = _chamar_ia(prompt, user_id, db, instrucao_sistema=PERSONA_TUTOR, model=TUTOR_MODEL, recurso="por_que_errei")
 
     cache.texto_explicacao_atual = texto_novo
     cache.motivo_rejeicao_mais_recente = motivo

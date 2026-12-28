@@ -47,6 +47,7 @@ from openai import (
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.services import uso
 from app.services.quota_service import check_and_consume_tokens
 
 GEMINI_URL = (
@@ -179,6 +180,13 @@ def _chamar_gemini_raw(
         texto = "".join(p.get("text", "") for p in partes if isinstance(p, dict) and not p.get("thought"))
         if not texto:
             raise IAError("Resposta do Gemini veio sem texto")
+        # Tokens que a Gemini cobrou (raciocínio conta como saída).
+        meta = dados.get("usageMetadata") if isinstance(dados.get("usageMetadata"), dict) else {}
+        uso.ultimo_consumo.set({
+            "modelo": model or settings.GEMINI_MODEL,
+            "entrada": uso.inteiro(meta.get("promptTokenCount")),
+            "saida": uso.inteiro(meta.get("candidatesTokenCount")) + uso.inteiro(meta.get("thoughtsTokenCount")),
+        })
         return texto
 
     raise IAError(f"Gemini indisponível após {tentativas} tentativa(s) ({ultimo_erro})")
@@ -250,9 +258,16 @@ def _chamar_openai_raw(
             raise IAError(f"OpenAI respondeu com erro: {e}") from e
 
         try:
-            return resposta.choices[0].message.content
+            conteudo = resposta.choices[0].message.content
         except (IndexError, AttributeError) as e:
             raise IAError("Resposta da OpenAI veio em formato inesperado") from e
+        consumo = getattr(resposta, "usage", None)
+        uso.ultimo_consumo.set({
+            "modelo": model,
+            "entrada": uso.inteiro(getattr(consumo, "prompt_tokens", 0)),
+            "saida": uso.inteiro(getattr(consumo, "completion_tokens", 0)),
+        })
+        return conteudo
 
     raise IAError(f"OpenAI indisponível após {tentativas} tentativa(s) ({ultimo_erro})")
 
@@ -272,6 +287,7 @@ def _chamar_ia(
     model: str | None = None,
     desabilitar_thinking: bool = False,
     orcamento_thinking: int | None = None,
+    recurso: str = "outro",
 ) -> str:
     """O Adaptador. Único ponto que decide pra qual provedor despachar --
     todo o resto do backend chama isto, nunca _chamar_gemini_raw/
@@ -290,6 +306,9 @@ def _chamar_ia(
     `desabilitar_thinking` só tem efeito no Gemini (ver _chamar_gemini_raw)
     -- a OpenAI não tem esse conceito, então o parâmetro é ignorado nesse
     branch.
+
+    `recurso` diz qual parte do app pediu (ver services/uso.py): o que o
+    provedor cobrou fica somado por pessoa, dia e recurso.
     """
     estimativa = _estimar_tokens(prompt, instrucao_sistema)
     if not check_and_consume_tokens(user_id, estimativa, db):
@@ -304,9 +323,11 @@ def _chamar_ia(
     kwargs = dict(instrucao_sistema=instrucao_sistema, model=model, desabilitar_thinking=desabilitar_thinking,
                   orcamento_thinking=orcamento_thinking)
     inicio = time.monotonic()
+    uso.ultimo_consumo.set(None)
     try:
         resposta = _despachar(provider, prompt, timeout=timeout, **kwargs)
         provedor_usado.set(provider)
+        _medir(db, user_id, recurso, provider)
         return resposta
     except IAError as erro_primario:
         reserva = _reserva(provider)
@@ -323,6 +344,7 @@ def _chamar_ia(
         try:
             resposta = _despachar(reserva, prompt, timeout=min(timeout, int(restante)), tentativas=1, **kwargs)
             provedor_usado.set(reserva)
+            _medir(db, user_id, recurso, reserva)
             return resposta
         except IAError as erro_reserva:
             raise IAError(
@@ -341,6 +363,13 @@ def _chamar_ia(
 _PROVEDORES = ("gemini", "openai")
 ORCAMENTO_S = 55            # abaixo do maxDuration, com folga pra serializar a resposta
 MINIMO_PARA_RESERVA_S = 5   # menos que isso, nem vale começar a chamada de reserva
+
+
+def _medir(db: Session, user_id: int, recurso: str, provedor: str) -> None:
+    consumo = uso.ultimo_consumo.get()
+    if consumo:
+        uso.registrar(db, user_id, recurso, provedor, consumo["modelo"],
+                      entrada=consumo["entrada"], saida=consumo["saida"])
 
 
 def _reserva(provider: str) -> str:
@@ -488,7 +517,7 @@ def gerar_quiz(cards: list[dict], user_id: int, db: Session) -> list[dict]:
     {card_id, question, correct, distractors, explanation}.
     Lança IAError (ou QuotaExceededError) se algo der errado.
     """
-    bruto = _chamar_ia(_montar_prompt_quiz(cards), user_id, db, desabilitar_thinking=True)
+    bruto = _chamar_ia(_montar_prompt_quiz(cards), user_id, db, desabilitar_thinking=True, recurso="quiz")
 
     try:
         resultado = json.loads(_limpar_json(bruto))
@@ -528,7 +557,7 @@ def gerar_explicacoes(cards: list[dict], user_id: int, db: Session) -> list[dict
     {card_id, explanation}.
     Lança IAError (ou QuotaExceededError) se algo der errado.
     """
-    bruto = _chamar_ia(_montar_prompt_revelar(cards), user_id, db)
+    bruto = _chamar_ia(_montar_prompt_revelar(cards), user_id, db, recurso="explicacoes_cards")
 
     try:
         resultado = json.loads(_limpar_json(bruto))
@@ -557,6 +586,7 @@ def gerar_cards_completos(texto: str, quantidade: int, user_id: int, db: Session
     bruto = _chamar_ia(
         _montar_prompt_completo(texto, quantidade), user_id, db, timeout=30,
         desabilitar_thinking=True,
+        recurso="cards_pdf",
     )
 
     try:
@@ -595,7 +625,7 @@ def gerar_cards(texto: str, quantidade: int, user_id: int, db: Session) -> list[
     Chama o Gemini e devolve uma lista de dicts: [{"front": ..., "back": ...}].
     Lança IAError se algo der errado.
     """
-    bruto = _chamar_ia(_montar_prompt(texto, quantidade), user_id, db, timeout=20)
+    bruto = _chamar_ia(_montar_prompt(texto, quantidade), user_id, db, timeout=20, recurso="cards_pdf")
 
     try:
         cards = json.loads(_limpar_json(bruto))

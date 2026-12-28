@@ -41,11 +41,12 @@ import sentry_sdk
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.services import audio_storage
+from app.services import audio_storage, uso
 from app.services.ai import QuotaExceededError
 from app.services.quota_service import check_and_consume_tokens
 from app.services.tts import (
-    CHARS_POR_SEGUNDO, OPENAI_TTS_MODELO, OPENAI_TTS_URL, TAXA_PADRAO, TOKENS_AUDIO_POR_SEGUNDO,
+    CHARS_POR_SEGUNDO, OPENAI_TTS_MODELO, OPENAI_TTS_URL, PROVEDOR_GEMINI, PROVEDOR_OPENAI, TAXA_PADRAO,
+    TOKENS_AUDIO_POR_SEGUNDO,
     TTS_MODELOS, VOZ_MULHER, VOZES_OPENAI, TTSError, _chamar_modelo, silencio,
 )
 
@@ -307,16 +308,20 @@ def marcas_do(mp3: bytes) -> dict | None:
 
 # ------------------------------------------------------------- provedores
 
-def _trecho_gemini(trecho: str, prazo: float) -> tuple[bytes, int]:
-    """Um trecho pela Gemini, percorrendo os modelos como o podcast faz."""
+def _trecho_gemini(trecho: str, prazo: float, usados: list | None = None) -> tuple[bytes, int]:
+    """Um trecho pela Gemini, percorrendo os modelos como o podcast faz.
+    `usados` recebe o modelo que respondeu (pra medição de uso)."""
     erros = []
     for modelo, formato in TTS_MODELOS:
         restante = prazo - time.monotonic()
         if restante < 5:
             break
         try:
-            return _chamar_modelo([(LOCUTORA, trecho)], {LOCUTORA: VOZ_GEMINI},
-                                  modelo, formato, int(restante))
+            gravado = _chamar_modelo([(LOCUTORA, trecho)], {LOCUTORA: VOZ_GEMINI},
+                                     modelo, formato, int(restante))
+            if usados is not None:
+                usados.append(modelo)
+            return gravado
         except TTSError as e:
             erros.append(str(e))
             print(f"[tutor_voz] modelo={modelo} erro={e!r}")
@@ -356,17 +361,25 @@ def _gerar(texto: str) -> tuple[bytes, dict]:
         if not settings.GEMINI_API_KEY:
             raise TTSError("Voz da Gemini não configurada")
         prazo = time.monotonic() + PRAZO_GEMINI_S
-        pcm, taxa, marcas, frases = _montar(grupos, _gravar(textos, lambda t: _trecho_gemini(t, prazo)), len(paragrafos))
+        usados: list[str] = []
+        pcm, taxa, marcas, frases = _montar(grupos, _gravar(textos, lambda t: _trecho_gemini(t, prazo, usados)),
+                                            len(paragrafos))
+        # Trechos podem cair em modelos diferentes; mede pelo mais usado.
+        consumo = (PROVEDOR_GEMINI, max(set(usados), key=usados.count) if usados else TTS_MODELOS[0][0])
     except TTSError as e:
         print(f"[tutor_voz] gemini falhou, indo pra reserva: {e!r}")
         try:
             if not settings.OPENAI_API_KEY:
                 raise TTSError("Voz da OpenAI não configurada")
             pcm, taxa, marcas, frases = _montar(grupos, _gravar(textos, _trecho_openai), len(paragrafos))
+            consumo = (PROVEDOR_OPENAI, OPENAI_TTS_MODELO)
         except TTSError as e2:
             sentry_sdk.capture_message(f"tutor_voz: sem voz -- {e} | {e2}", level="error")
             raise TTSError(f"Sem voz agora. {e} | {e2}") from e2
     tudo = {"p": marcas, "f": frases}
+    # Quem gravou e quanto, pra voz_do_tutor somar na medição de uso.
+    uso.ultimo_consumo.set({"provedor": consumo[0], "modelo": consumo[1],
+                            "entrada": len(texto) // 4, "segundos": len(pcm) / 2 / taxa})
     return com_marcas(audio_storage.codificar_mp3(pcm, taxa), tudo), tudo
 
 
@@ -390,6 +403,11 @@ def voz_do_tutor(texto: str, user_id: int, db: Session) -> tuple[bytes, dict | N
     tokens = int(len(texto) / CHARS_POR_SEGUNDO * TOKENS_AUDIO_POR_SEGUNDO) + 1
     if not check_and_consume_tokens(user_id, tokens, db):
         raise QuotaExceededError("Limite diário de uso da IA atingido. Tente novamente amanhã.")
+    uso.ultimo_consumo.set(None)
     mp3, marcas = _gerar(texto)
+    consumo = uso.ultimo_consumo.get()
+    if consumo and "segundos" in consumo:
+        uso.registrar(db, user_id, "tutor_voz", consumo["provedor"], consumo["modelo"],
+                      entrada=consumo["entrada"], segundos_audio=consumo["segundos"])
     audio_storage.guardar(caminho, mp3)
     return mp3, marcas

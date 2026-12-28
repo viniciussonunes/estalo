@@ -42,6 +42,7 @@ import sentry_sdk
 
 from app.core.config import settings
 from app.services.ai import IAError, QuotaExceededError
+from app.services import uso
 from app.services.quota_service import check_and_consume_tokens
 
 GEMINI_URL = (
@@ -267,6 +268,7 @@ def sintetizar(
     db,
     vozes: dict[str, str] | None = None,
     timeout: int = 45,
+    recurso: str = "podcast_voz",
 ) -> tuple[bytes, int]:
     """Gera o áudio de um pedaço do roteiro. Devolve (pcm_16bit_mono, taxa).
 
@@ -322,6 +324,9 @@ def sintetizar(
                     f"Pedaço gerou {len(pcm)/BYTES_POR_SEGUNDO:.0f}s de áudio, "
                     "acima do que cabe numa resposta."
                 )
+            uso.registrar(db, user_id, recurso, PROVEDOR_GEMINI, modelo,
+                          entrada=sum(len(t) for _, t in falas) // 4,
+                          segundos_audio=len(pcm) / 2 / taxa)
             return pcm, taxa
         except TTSError as e:
             erros.append(str(e))
@@ -415,7 +420,11 @@ def sintetizar_bloco(
         # devagar (FATOR_DURACAO_OPENAI) e um bloco cheio passaria dele. O
         # teto só vale pra quem recebe PCM cru (o app da fase 1), e é
         # conferido lá, no router; o resto recebe MP3.
-        return _bloco_openai(falas, vozes, max(10, timeout - 5))
+        pcm, taxa = _bloco_openai(falas, vozes, max(10, timeout - 5))
+        uso.registrar(db, user_id, "podcast_voz", PROVEDOR_OPENAI, OPENAI_TTS_MODELO,
+                      entrada=sum(len(t) for _, t in pares_falas) // 4,
+                      segundos_audio=len(pcm) / 2 / taxa)
+        return pcm, taxa
 
     trechos: list[list[tuple[str, str]]] = [[]]
     pausa_depois: list[bool] = []

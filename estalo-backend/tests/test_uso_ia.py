@@ -1,0 +1,169 @@
+"""Medição de uso de IA por pessoa e recurso (services/uso.py, GET /admin/uso)."""
+from unittest.mock import patch
+
+import pytest
+
+from app.core.config import settings
+from app.models import User
+from app.models.uso_ia import UsoIA
+from app.services import ai, tts, uso
+from app.services import tutor_voz as servico_voz
+from tests.test_gravacao_no_servidor import _autenticar
+
+TAXA = 24000
+UM_SEGUNDO = b"\x00\x40" * TAXA
+
+
+class _RespostaGemini:
+    status_code = 200
+
+    def __init__(self, entrada, saida, pensamento=0):
+        self._dados = {
+            "candidates": [{"content": {"parts": [{"text": "resposta"}]}}],
+            "usageMetadata": {"promptTokenCount": entrada, "candidatesTokenCount": saida,
+                              "thoughtsTokenCount": pensamento},
+        }
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._dados
+
+
+@pytest.fixture()
+def pessoa(db_session):
+    u = User(email="mede@estalo.dev", hashed_password="x")
+    db_session.add(u)
+    db_session.commit()
+    return u
+
+
+@pytest.fixture()
+def gemini(monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "g")
+    monkeypatch.setattr(settings, "IA_PROVIDER", "gemini")
+
+
+def _linhas(db):
+    return db.query(UsoIA).order_by(UsoIA.recurso, UsoIA.modelo).all()
+
+
+def test_texto_soma_os_tokens_que_a_gemini_informou(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(1000, 200, pensamento=300))
+    ai._chamar_ia("oi", pessoa.id, db_session, model="gemini-2.5-flash", recurso="tutor_texto")
+    ai._chamar_ia("oi", pessoa.id, db_session, model="gemini-2.5-flash", recurso="tutor_texto")
+    (linha,) = _linhas(db_session)
+    assert (linha.recurso, linha.provedor, linha.modelo) == ("tutor_texto", "gemini", "gemini-2.5-flash")
+    assert (linha.chamadas, linha.tokens_entrada, linha.tokens_saida) == (2, 2000, 1000)
+    # 2000 x 0,30 + 1000 x 2,50 por milhão
+    assert linha.custo_usd == pytest.approx((2000 * 0.30 + 1000 * 2.50) / 1e6)
+
+
+def test_recurso_e_modelo_diferentes_ficam_em_linhas_separadas(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai.httpx, "post", lambda *a, **k: _RespostaGemini(10, 5))
+    ai._chamar_ia("a", pessoa.id, db_session, model="gemini-2.5-flash-lite", recurso="vocab_toque")
+    ai._chamar_ia("b", pessoa.id, db_session, model="gemini-2.5-flash", recurso="vocab_conferir")
+    ai._chamar_ia("c", pessoa.id, db_session, recurso="inventado")
+    assert [(l.recurso, l.modelo) for l in _linhas(db_session)] == [
+        ("outro", settings.GEMINI_MODEL), ("vocab_conferir", "gemini-2.5-flash"),
+        ("vocab_toque", "gemini-2.5-flash-lite")]
+
+
+def test_quando_a_reserva_responde_mede_a_openai(db_session, pessoa, gemini, monkeypatch):
+    def gemini_fora(*a, **k):
+        raise ai.IAError("Gemini indisponível (status 429)")
+    monkeypatch.setattr(ai, "_chamar_gemini_raw", gemini_fora)
+    monkeypatch.setattr(ai, "_provedor_configurado", lambda p: True)
+
+    def openai(*a, **k):
+        uso.ultimo_consumo.set({"modelo": "gpt-4o-mini", "entrada": 581, "saida": 175})
+        return "resposta"
+    monkeypatch.setattr(ai, "_chamar_openai_raw", openai)
+    ai._chamar_ia("oi", pessoa.id, db_session, recurso="vocab_toque")
+    (linha,) = _linhas(db_session)
+    assert (linha.provedor, linha.modelo, linha.tokens_entrada, linha.tokens_saida) == ("openai", "gpt-4o-mini", 581, 175)
+
+
+def test_falha_da_ia_nao_mede_nada(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(ai, "_despachar", lambda *a, **k: (_ for _ in ()).throw(ai.IAError("fora")))
+    monkeypatch.setattr(ai, "_provedor_configurado", lambda p: False)
+    with pytest.raises(ai.IAError):
+        ai._chamar_ia("oi", pessoa.id, db_session, recurso="tutor_texto")
+    assert _linhas(db_session) == []
+
+
+def test_medir_nunca_derruba_nem_desfaz_a_request(db_session, pessoa):
+    # Tabela que ainda não existe em produção (migração não rodou): a
+    # medição falha calada, e o que a request já tinha feito continua.
+    pessoa.email = "mudou@estalo.dev"
+    with patch.object(db_session, "query", side_effect=RuntimeError("no such table: uso_ia")):
+        uso.registrar(db_session, pessoa.id, "tutor_texto", "gemini", "gemini-2.5-flash", entrada=10)
+    db_session.commit()
+    assert db_session.get(User, pessoa.id).email == "mudou@estalo.dev"
+
+
+def test_voz_do_podcast_mede_segundos_de_audio(db_session, pessoa, gemini, monkeypatch):
+    monkeypatch.setattr(tts, "_chamar_modelo", lambda falas, vozes, modelo, formato, timeout: (UM_SEGUNDO * 2, TAXA))
+    tts.sintetizar([("Rafael", "Oi, tudo bem?"), ("Beatriz", "Tudo!")], pessoa.id, db_session)
+    (linha,) = _linhas(db_session)
+    assert (linha.recurso, linha.provedor, linha.modelo) == ("podcast_voz", "gemini", tts.TTS_MODELOS[0][0])
+    assert linha.segundos_audio == pytest.approx(2.0)
+    assert linha.custo_usd == pytest.approx(linha.tokens_entrada * 0.50 / 1e6 + 2 * 25 * 18.0 / 1e6)
+
+
+def test_voz_do_tutor_mede_so_a_primeira_vez(client, db_session, gemini, monkeypatch):
+    auth = _autenticar(client, "voz-medida@estalo.dev")
+    guardados = {}
+    monkeypatch.setattr(servico_voz, "_guardado", lambda caminho: guardados.get(caminho))
+    monkeypatch.setattr(servico_voz.audio_storage, "guardar", lambda caminho, mp3: guardados.__setitem__(caminho, mp3))
+    monkeypatch.setattr(servico_voz.audio_storage, "codificar_mp3", lambda pcm, taxa: b"MP3")
+    monkeypatch.setattr(servico_voz, "_chamar_modelo",
+                        lambda falas, vozes, modelo, formato, timeout: (UM_SEGUNDO * 3, TAXA))
+    for _ in range(2):
+        assert client.post("/tutor/voz", headers=auth, json={"texto": "Uma explicação."}).status_code == 200
+    (linha,) = _linhas(db_session)
+    assert (linha.recurso, linha.chamadas, linha.segundos_audio) == ("tutor_voz", 1, pytest.approx(3.0))
+
+
+def test_admin_ve_o_uso_por_recurso_modelo_e_pessoa(client, db_session, monkeypatch):
+    auth_admin = _autenticar(client, "dono@estalo.dev")
+    _autenticar(client, "aluna@estalo.dev")
+    aluna = db_session.query(User).filter_by(email="aluna@estalo.dev").one()
+    dono = db_session.query(User).filter_by(email="dono@estalo.dev").one()
+    uso.registrar(db_session, aluna.id, "podcast_voz", "gemini", "gemini-3.8-flash-tts", segundos_audio=600)
+    uso.registrar(db_session, aluna.id, "tutor_texto", "gemini", "gemini-2.5-flash-lite", entrada=600, saida=450)
+    uso.registrar(db_session, dono.id, "tutor_texto", "gemini", "gemini-2.5-flash-lite", entrada=600, saida=450)
+
+    with patch.object(settings, "ADMIN_EMAILS", "dono@estalo.dev"):
+        r = client.get("/admin/uso?dias=30", headers=auth_admin)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["pessoas_ativas"] == 2 and d["chamadas"] == 3
+    custo_voz = 600 * 25 * 18.0 / 1e6
+    custo_texto = (600 * 0.10 + 450 * 0.40) / 1e6
+    assert d["custo_total_usd"] == pytest.approx(custo_voz + 2 * custo_texto, abs=1e-6)
+    assert d["custo_medio_por_pessoa_usd"] == pytest.approx((custo_voz + 2 * custo_texto) / 2, abs=1e-6)
+    assert [(x["chave"], x["nome"], x["chamadas"]) for x in d["por_recurso"]] == [
+        ("podcast_voz", "Podcast: voz", 1), ("tutor_texto", "Tutor: explicação", 2)]
+    assert [x["nome"] for x in d["por_pessoa"]] == ["aluna@estalo.dev", "dono@estalo.dev"]
+    assert d["por_modelo"][0]["chave"] == "gemini-3.8-flash-tts"
+
+
+def test_uso_e_so_pra_admin(client):
+    auth = _autenticar(client, "curiosa@estalo.dev")
+    with patch.object(settings, "ADMIN_EMAILS", "outra@estalo.dev"):
+        assert client.get("/admin/uso", headers=auth).status_code == 403
+
+
+def test_o_dia_e_o_da_cota_e_nao_o_do_aparelho(db_session, pessoa):
+    from app.core import fuso
+    # Um fuso está 25 h à frente do outro: nunca caem no mesmo dia.
+    for nome in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+        fuso.definir(nome)
+        try:
+            uso.registrar(db_session, pessoa.id, "tutor_texto", "gemini", "gemini-2.5-flash", entrada=10)
+        finally:
+            fuso.definir(None)
+    (linha,) = _linhas(db_session)
+    assert (linha.dia, linha.chamadas) == (fuso.hoje_da_cota(), 2)

@@ -208,6 +208,7 @@ def gerar_vocabulario(palavras: list[str], user_id: int, db: Session) -> list[di
     bruto = _chamar_ia(
         json.dumps(palavras, ensure_ascii=False), user_id, db, timeout=30,
         instrucao_sistema=_INSTRUCAO, desabilitar_thinking=True,
+        recurso="vocab_gerar",
     )
     try:
         itens = json.loads(_limpar_json(bruto))
@@ -394,6 +395,7 @@ def analisar_pagina(texto: str, conhecidas: list[str], user_id: int, db: Session
     bruto = _chamar_ia(
         json.dumps(pedido, ensure_ascii=False), user_id, db, timeout=45,
         instrucao_sistema=_INSTRUCAO_PAGINA, desabilitar_thinking=True,
+        recurso="vocab_pagina",
     )
     try:
         itens = json.loads(_limpar_json(bruto))
@@ -483,6 +485,7 @@ def explicar_palavra_tocada(texto: str, tocada: str, user_id: int, db: Session) 
             json.dumps({"tocou": tocada, "trecho_da_pagina": paragrafo}, ensure_ascii=False),
             user_id, db, timeout=25, instrucao_sistema=_INSTRUCAO_TOCADA, desabilitar_thinking=True,
             model=MODELO_TOCADA,
+            recurso="vocab_toque",
         )
         try:
             dado = json.loads(_limpar_json(bruto))
@@ -588,7 +591,7 @@ def conferir_escrita(palavra: str, frase_en: str, frase_pt: str, resposta: str,
         )
         instrucao = _INSTRUCAO_ESCRITA
     bruto = _chamar_ia(pedido, user_id, db, timeout=20, instrucao_sistema=instrucao,
-                       model=MODELO_ESCRITA, desabilitar_thinking=True)
+                       model=MODELO_ESCRITA, desabilitar_thinking=True, recurso="vocab_conferir")
     try:
         dado = json.loads(_limpar_json(bruto))
     except json.JSONDecodeError as e:
