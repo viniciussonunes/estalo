@@ -124,7 +124,7 @@ export async function removerDeck(deckId) {
 // lista em /conta): a guarda automática tem teto e sai quando ela sai da
 // conta.
 const CHAVE_ABERTOS = "estalo_decks_abertos"; // { "uid:deckId": último uso }
-const MAX_ABERTOS = 40;
+const MAX_ABERTOS = 60;
 
 function _lerAbertos() {
   try { return JSON.parse(localStorage.getItem(CHAVE_ABERTOS) || "{}"); } catch { return {}; }
@@ -409,4 +409,24 @@ export function lerRetrato(campo) {
     fresca = continuaValendo(buscadoEm, ...escopos) && _dia(new Date(buscadoEm)) === _hoje();
   }
   return { dados, buscadoEm, fresca };
+}
+
+/**
+ * Os números de todos os decks, valendo pra HOJE. Virou o dia sem falar com
+ * o servidor: o que venceria hoje venceu, e a conta é refeita com os cards
+ * guardados. Sem isto, abrir sem internet de manhã mostrava o "tudo em dia"
+ * de ontem.
+ */
+export async function lerNumeros() {
+  const r = lerRetrato("stats");
+  if (!r?.buscadoEm || _dia(new Date(r.buscadoEm)) === _hoje()) return r;
+  const dados = {};
+  let sabeTudo = continuaValendo(r.buscadoEm, "conta", "numeros");
+  for (const [id, s] of Object.entries(r.dados)) {
+    const copia = await lerCardsDoDeck(Number(id));
+    const estudado = s.validando + s.dominados + s.criticos + s.hoje > 0;
+    if (estudado && !copia?.fresca) sabeTudo = false;
+    dados[id] = copia ? statsDosCards(copia.dados) : { ...s, criticos: s.criticos + s.hoje, hoje: 0 };
+  }
+  return { dados, buscadoEm: r.buscadoEm, fresca: sabeTudo };
 }

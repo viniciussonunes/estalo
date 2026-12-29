@@ -79,7 +79,7 @@ export const token = {
 };
 
 // Função base: monta a requisição, anexa o crachá e trata erro.
-async function request(path, { method = "GET", body, form, headers: extra, prazoMs, avisarLentaMs, binario = false } = {}) {
+async function request(path, { method = "GET", body, form, headers: extra, prazoMs, avisarLentaMs, segundoPlano = false, binario = false } = {}) {
   const headers = { "X-User-Timezone": FUSO_HORARIO, ...extra };
   const t = token.get();
   if (t) headers["Authorization"] = `Bearer ${t}`;
@@ -111,7 +111,8 @@ async function request(path, { method = "GET", body, form, headers: extra, prazo
     // Respondeu: existe servidor do outro lado. Tira a faixa de offline
     // se ela estiver na tela -- ou põe a de "lenta", se demorou demais.
     // Só leituras julgam a demora (ver conexao.js).
-    registrarResposta(Date.now() - inicio, method === "GET");
+    // Leitura que ninguém está esperando pode demorar: não é sinal de rede ruim.
+    registrarResposta(Date.now() - inicio, method === "GET" && !segundoPlano);
   } catch (falhaDeRede) {
     if (controle?.signal.aborted) {
       // Passou do prazo. Não é queda: o servidor pode até responder daqui
@@ -221,7 +222,7 @@ const PRAZO_POR_TRAS_MS = 30000;
 const VELHA_MS = 10 * 60 * 1000;
 
 async function _lerComCopia(caminho, copia, {
-  exigirRede = false, copiaPrimeiro = false, esperaMs = 0, aoAtualizar, aoServirCopia, aoFalhar,
+  exigirRede = false, segundoPlano = false, copiaPrimeiro = false, esperaMs = 0, aoAtualizar, aoServirCopia, aoFalhar,
 } = {}) {
   const validar = copia.validar ?? (d => d);
 
@@ -234,7 +235,7 @@ async function _lerComCopia(caminho, copia, {
     return { dados, atual };
   }
 
-  if (exigirRede) return (await daRede({})).dados;
+  if (exigirRede) return (await daRede({ segundoPlano })).dados;
 
   const local = await copia.ler();
   if (local && copiaPrimeiro && local.fresca) {
@@ -287,12 +288,9 @@ async function _atualizarPorTras(daRede, mostrado, { aoAtualizar, aoServirCopia,
 const _offline = () => import("./offlineDecks.js");
 
 /** Cópia de um pedaço do retrato da conta (pastas, decks, números). */
-const _doRetrato = (campo, { validar, serve } = {}) => ({
+const _doRetrato = (campo, { validar } = {}) => ({
   validar,
-  ler: async () => {
-    const r = (await _offline()).lerRetrato(campo);
-    return r && serve && !serve(r.dados) ? { ...r, fresca: false } : r;
-  },
+  ler: async () => (await _offline()).lerRetrato(campo),
   gravar: async (dados, inicio) => (await _offline()).guardarRetrato({ [campo]: dados }, inicio),
 });
 
@@ -479,8 +477,9 @@ export const api = {
   // 1 card por chamada, já agrupado por pasta/deck (ver GET /study/global-reviews).
   // folderId opcional escopa a mesma fila pra uma pasta + subpastas
   // ("Estudar Pasta") em vez de todos os decks do usuário.
-  proximaRevisaoGlobal: (folderId) =>
-    _lista(request(folderId ? `/study/global-reviews?folder_id=${folderId}` : "/study/global-reviews"), "a fila de revisão"),
+  // Quem chama é revisaoGeral.js, que também sabe montar a fila no aparelho.
+  proximaRevisaoGlobal: (folderId, opcoes) =>
+    _lista(request(folderId ? `/study/global-reviews?folder_id=${folderId}` : "/study/global-reviews", opcoes), "a fila de revisão"),
 
   // requestId (UUID) opcional -> header X-Request-ID: o backend guarda em
   // ReviewHistory.request_id e, numa segunda chamada com o MESMO id,
@@ -568,7 +567,13 @@ export const api = {
     if (deckIds.length === 0) return Promise.resolve({});
     return _lerComCopia(`/study/decks/stats?ids=${deckIds.join(",")}`,
       // Falta algum deck no guardado: mostrar assim esconderia pendências.
-      _doRetrato("stats", { serve: (mapa) => deckIds.every(id => mapa[id]) }), opcoes);
+      {
+        ..._doRetrato("stats"),
+        ler: async () => {
+          const r = await (await _offline()).lerNumeros();
+          return r && !deckIds.every(id => r.dados[id]) ? { ...r, fresca: false } : r;
+        },
+      }, opcoes);
   },
 
   listarCards: (deckId, opcoes) => _lerComCopia(`/decks/${deckId}/cards`, {

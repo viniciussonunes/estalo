@@ -4,6 +4,7 @@ import confetti from "canvas-confetti";
 import { api, QuotaExceededException } from "../api.js";
 import { contar, enfileirar, sincronizar } from "../outbox.js";
 import { estaOnline } from "../conexao.js";
+import { buscarRevisao, restanteSemServidor } from "../revisaoGeral.js";
 import useStudySession from "../hooks/useStudySession.js";
 import useOnline from "../hooks/useOnline.js";
 import { useToast } from "../hooks/ToastContext.jsx";
@@ -132,16 +133,7 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
   // carrega junto deck_name/deck_color pra badge.
   function _buscarCards() {
     if (modoGlobal) {
-      return api.proximaRevisaoGlobal(folderId).then(lista => lista.map(c => ({
-        id:          c.card_id,
-        front:       c.front,
-        back:        c.back,
-        options:     c.options,
-        explanation: c.explanation,
-        repetitions: c.repetitions,
-        deck_name:   c.deck_name,
-        deck_color:  c.deck_color,
-      })));
+      return buscarRevisao(folderId, cardsPorSessao);
     }
     if (revisaoDoDeck) {
       // Montada aqui, a partir da lista de cards, e não pedida ao servidor:
@@ -257,7 +249,7 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
     // Os que contam pro ritmo (novos e vencidos) vêm antes do treino: são
     // os que importam, e quem para no meio da sessão já fez o que valia.
     // sort é estável, então dentro de cada grupo a ordem não muda.
-    if (revisaoDoDeck && cards.length === 0) { setNadaVencido(true); return; }
+    if (emLotes && cards.length === 0) { setNadaVencido(true); return; }
     const questoes = montarFila(cards).sort((a, b) => Number(a.treino) - Number(b.treino));
     if (questoes.length === 0) { setSemQuiz(true); return; }
     setFila(questoes);
@@ -697,9 +689,10 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
 
     setSalvando(false);
 
-    // Fila Única: o que sobrou pra hoje? Só vale perguntar se TODAS as
-    // respostas já chegaram ao servidor -- com algo ainda na fila offline,
-    // ele devolveria os mesmos cards desta rodada. Reusa a própria busca
+    // Fila Única: o que sobrou pra hoje? Só vale perguntar ao servidor se
+    // TODAS as respostas já chegaram lá -- com algo ainda na fila offline,
+    // ele devolveria os mesmos cards desta rodada, e quem responde é o que
+    // está guardado no aparelho. Reusa a própria busca
     // do lote (e não uma contagem à parte) por dois motivos: o número que
     // sai daqui é o mesmo "15+" que a Home mostra, e o lote já vem pronto
     // pra começar na hora se a pessoa clicar em Continuar. Sem rede, fica
@@ -710,7 +703,10 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
     // quando ela terminar -- a tela de resultado ainda está lá.
     if (emLotes) {
       promessaSync.then(s => {
-        if (s.restantes === 0) _buscarCards().then(setProximoLote).catch(() => setProximoLote(null));
+        const busca = s.restantes > 0 && modoGlobal
+          ? restanteSemServidor(folderId, cardsPorSessao)
+          : _buscarCards();
+        busca.then(setProximoLote).catch(() => setProximoLote(null));
       });
     }
   }
@@ -870,11 +866,11 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
             <div className="estudo-concluido-icone">✓</div>
             <h2 className="estudo-concluido-titulo">Nada para revisar agora</h2>
             <p className="estudo-concluido-sub">
-              Nenhum card deste deck venceu. Os próximos voltam no dia certo — revisar antes não ajuda a memória.
+              {revisaoDoDeck ? "Nenhum card deste deck venceu." : folderName ? "Nenhum card desta pasta venceu." : "Nenhum card venceu."} Os próximos voltam no dia certo — revisar antes não ajuda a memória.
             </p>
             <div className="gamificado-botoes">
               <button className="botao-principal estudo-concluido-botao" onClick={sair}>
-                Voltar ao deck
+                {modoGlobal ? "Voltar à Home" : "Voltar ao deck"}
               </button>
             </div>
           </div>

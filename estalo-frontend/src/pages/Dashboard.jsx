@@ -10,6 +10,7 @@ import ToggleTema from "../components/ToggleTema.jsx";
 import AvisoConfirmarEmail from "../components/AvisoConfirmarEmail.jsx";
 import Sino from "../components/Sino.jsx";
 import BotaoBaixarOffline from "../components/BotaoBaixarOffline.jsx";
+import { prepararRevisao } from "../revisaoGeral.js";
 import { baixarDeck, decksDisponiveis, listarBaixados, removerDeck } from "../offlineDecks.js";
 
 /** Devolve o caminho (array de pastas) da raiz até `targetId` */
@@ -398,9 +399,13 @@ export default function Dashboard({ usuario, aoAtualizarUsuario, aoVerCards, aoE
         // Todos os decks numa única chamada, sem bloquear a UI.
         api.statsMultiplos(decks.map(d => d.id), {
           copiaPrimeiro: true,
-          aoAtualizar: mapa => { if (!excluindo.current) setStatsMap(mapa); },
+          aoAtualizar: mapa => {
+            if (excluindo.current) return;
+            setStatsMap(mapa);
+            prepararRevisao(recarregarBaixados);
+          },
         })
-          .then(setStatsMap)
+          .then(mapa => { setStatsMap(mapa); prepararRevisao(recarregarBaixados); })
           .finally(() => setStatsCarregando(false));
       };
       const [novaArvore, novosDecks] = await Promise.all([
