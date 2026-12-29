@@ -3,7 +3,8 @@
 // Toda conversa com a API passa por aqui. Isso centraliza duas coisas chatas
 // que senão você repetiria em toda tela: o endereço base e o crachá (token).
 
-import { marcarLenta, marcarQueda, registrarResposta } from "./conexao.js";
+import { estaOnline, marcarLenta, marcarQueda, registrarResposta } from "./conexao.js";
+import { escoposDaEscrita, geracaoAtual, sujar } from "./frescor.js";
 import { marcarSessaoExpirada } from "./sessao.js";
 
 const BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
@@ -39,7 +40,7 @@ export class NetworkException extends Error {
 }
 
 // Uma leitura passou do prazo e foi abortada (só acontece quando existe
-// cópia local pra servir no lugar -- ver _comQuedaParaOffline). Subclasse
+// cópia local pra servir no lugar -- ver _lerComCopia). Subclasse
 // de NetworkException de propósito: pra quem trata "caiu", rede lenta
 // demais é a mesma coisa.
 export class ConexaoLentaException extends NetworkException {
@@ -78,7 +79,7 @@ export const token = {
 };
 
 // Função base: monta a requisição, anexa o crachá e trata erro.
-async function request(path, { method = "GET", body, form, headers: extra, prazoMs, binario = false } = {}) {
+async function request(path, { method = "GET", body, form, headers: extra, prazoMs, avisarLentaMs, binario = false } = {}) {
   const headers = { "X-User-Timezone": FUSO_HORARIO, ...extra };
   const t = token.get();
   if (t) headers["Authorization"] = `Bearer ${t}`;
@@ -97,6 +98,12 @@ async function request(path, { method = "GET", body, form, headers: extra, prazo
   // lugar (a cópia local) -- sem alternativa, esperar é a resposta honesta.
   const controle = prazoMs ? new AbortController() : null;
   const cronometro = controle ? setTimeout(() => controle.abort(), prazoMs) : null;
+  // avisarLentaMs: a faixa de conexão lenta aparece, mas a leitura segue.
+  const aviso = avisarLentaMs ? setTimeout(marcarLenta, avisarLentaMs) : null;
+  // Antes E depois da escrita: uma leitura que comece no meio dela pode
+  // trazer o mundo antigo ou o novo, e não dá pra saber qual.
+  const suja = method === "GET" ? null : escoposDaEscrita(path);
+  if (suja) sujar(...suja);
   const inicio = Date.now();
   let resp;
   try {
@@ -124,7 +131,7 @@ async function request(path, { method = "GET", body, form, headers: extra, prazo
     // toast vermelho por request falhada -- e como cada navegação refaz as
     // chamadas, virava um aviso por tela. Pior: saía mesmo quando a tela
     // funcionava inteira a partir da cópia local (ver
-    // _comQuedaParaOffline abaixo), ou seja, erro na cara do usuário por
+    // _lerComCopia abaixo), ou seja, erro na cara do usuário por
     // algo que não falhou pra ele. Ver src/conexao.js.
     marcarQueda();
     // NetworkException (não Error cru): mensagem amigável já embutida
@@ -134,6 +141,8 @@ async function request(path, { method = "GET", body, form, headers: extra, prazo
     throw new NetworkException();
   } finally {
     if (cronometro) clearTimeout(cronometro);
+    if (aviso) clearTimeout(aviso);
+    if (suja) sujar(...suja);
   }
 
   if (!resp.ok) {
@@ -168,58 +177,124 @@ async function request(path, { method = "GET", body, form, headers: extra, prazo
   // dentro de um JSON inflaria em um terço e estouraria o limite de corpo
   // de resposta da função serverless (ver app/routers/audio.py). Os
   // cabeçalhos vêm junto porque a taxa de amostragem viaja num deles.
-  if (binario) return { bytes: await resp.arrayBuffer(), cabecalhos: resp.headers };
-
-  return resp.json();
+  try {
+    if (binario) return { bytes: await resp.arrayBuffer(), cabecalhos: resp.headers };
+    return await resp.json();
+  } catch (e) {
+    // A conexão caiu no meio do corpo: é falha de rede como as outras, com
+    // direito à cópia local. JSON malformado (SyntaxError) não é.
+    throw e instanceof SyntaxError ? e : new NetworkException();
+  }
 }
 
-/**
- * Tenta a rede; se cair por falta de conexão, usa a cópia offline (só
- * existe pros decks que o usuário baixou de propósito, ver offlineDecks.js).
- *
- * E se a rede só DEMORAR: com cópia local disponível, a leitura tem prazo
- * (PRAZO_COM_COPIA_MS) -- passou, aborta e serve a cópia, silencioso. Sem
- * cópia, não há prazo: esperar é a única resposta honesta, e um erro aos
- * 4s seria pior que os cards chegarem aos 25s. A rede continua sendo
- * tentada primeiro em toda leitura, então a volta ao normal é automática:
- * a primeira que responde no prazo já desliga a faixa de "lenta".
- *
- * Fica AQUI, e não em cada tela, pra Aprender/Cards não precisarem saber
- * que existe modo offline -- elas continuam só pedindo os cards.
- *
- * O import é dinâmico de propósito: offlineDecks.js importa `api` deste
- * mesmo arquivo, e um import estático nos dois sentidos criaria um ciclo.
- */
 // 4s, não 3: com 3s o cold start da função na Vercel (a primeira chamada
 // do dia, com a função dormindo) chegava a estourar o prazo numa rede
 // perfeitamente boa, e a faixa de "Conexão lenta" piscava à toa logo na
 // abertura. O teto do que se quer evitar continua intacto -- o problema
 // real eram 25s de tela parada, não 4.
 const PRAZO_COM_COPIA_MS = 4000;
+// Por trás ninguém está esperando: dá tempo de uma rede fraca responder.
+const PRAZO_POR_TRAS_MS = 30000;
 
-async function _comQuedaParaOffline(caminho, lerLocal, { exigirRede = false, aoServirCopia } = {}) {
-  // exigirRede: a cópia local não serve pra esta chamada. É o caso de
-  // BAIXAR/atualizar um deck -- cair na cópia ali significaria gravar o
-  // que já estava guardado e dizer que atualizou. Sem fallback e sem
-  // prazo: a espera é o preço honesto de uma ação que o usuário pediu.
-  if (exigirRede) return request(caminho);
+/**
+ * Leitura que tem cópia no aparelho.
+ *
+ * `copia.ler()` devolve { dados, fresca, buscadoEm } ou null;
+ * `copia.gravar(dados, inicio)` guarda o que veio da rede. Fica AQUI, e não
+ * em cada tela, pra elas continuarem só pedindo os cards.
+ *
+ * copiaPrimeiro: a tela abre com a cópia na hora e a rede atualiza por trás
+ *   (chega em `aoAtualizar`, só se mudou alguma coisa). Medido antes disto:
+ *   com o deck baixado, abrir levava 0,1s SEM internet e 0,9s com ela, 4,4s
+ *   com sinal que não responde -- a cópia estava ali o tempo todo. Só vale
+ *   com a cópia `fresca` (ver frescor.js).
+ * esperaMs: quem vai ESTUDAR prefere o dado novo se ele vier logo. Com a
+ *   cópia mais velha que VELHA_MS, espera a rede até isso antes de servir.
+ *
+ * Sem copiaPrimeiro (ou com a cópia suja), a rede vem primeiro e a cópia é
+ * a reserva pra queda ou demora. Sem cópia nenhuma, não há prazo: um erro
+ * aos 4s seria pior que os cards chegarem aos 25s.
+ *
+ * exigirRede: baixar/atualizar um deck. Cair na cópia ali significaria
+ * regravar o que já estava guardado e dizer que atualizou.
+ */
+const VELHA_MS = 10 * 60 * 1000;
 
-  const local = await lerLocal();
-  const temCopia = local !== null && local !== undefined;
-  try {
-    return await request(caminho, temCopia ? { prazoMs: PRAZO_COM_COPIA_MS } : {});
-  } catch (e) {
-    if (!(e instanceof NetworkException)) throw e;
-    if (temCopia) {
-      // Quem pediu pode querer dizer na tela que o que está vendo é a
-      // cópia (ver Cards.jsx) -- em vez de o app afirmar isso por dedução,
-      // que erraria quando a lista tivesse chegado fresca antes da rede cair.
-      aoServirCopia?.();
-      return local;
+async function _lerComCopia(caminho, copia, {
+  exigirRede = false, copiaPrimeiro = false, esperaMs = 0, aoAtualizar, aoServirCopia, aoFalhar,
+} = {}) {
+  const validar = copia.validar ?? (d => d);
+
+  async function daRede(opcoes) {
+    const geracao = geracaoAtual();
+    const inicio = Date.now();
+    const dados = validar(await request(caminho, opcoes));
+    const atual = geracao === geracaoAtual();
+    if (atual) await copia.gravar(dados, inicio);
+    return { dados, atual };
+  }
+
+  if (exigirRede) return (await daRede({})).dados;
+
+  const local = await copia.ler();
+  if (local && copiaPrimeiro && local.fresca) {
+    const nova = _atualizarPorTras(daRede, local.dados, { aoAtualizar, aoServirCopia, aoFalhar });
+    if (esperaMs && estaOnline() && Date.now() - local.buscadoEm > VELHA_MS) {
+      const chegou = await Promise.race([nova, new Promise(r => setTimeout(r, esperaMs, null))]);
+      if (chegou) return chegou;
     }
-    throw e; // não baixado: o erro de rede segue sendo a resposta honesta
+    return local.dados;
+  }
+
+  try {
+    return (await daRede(local ? { prazoMs: PRAZO_COM_COPIA_MS } : {})).dados;
+  } catch (e) {
+    if (!(e instanceof NetworkException) || !local) throw e;
+    // Quem pediu pode querer dizer na tela que o que está vendo é a cópia
+    // (ver Cards.jsx) -- em vez de o app afirmar isso por dedução, que
+    // erraria quando a lista tivesse chegado fresca antes da rede cair.
+    aoServirCopia?.(true);
+    return local.dados;
   }
 }
+
+/** Nunca lança. Devolve os dados novos, ou null se não conseguiu. */
+async function _atualizarPorTras(daRede, mostrado, { aoAtualizar, aoServirCopia, aoFalhar }) {
+  // Demorou: a tela já pode dizer que é cópia, e desdiz se a resposta vier.
+  const demora = setTimeout(() => aoServirCopia?.(true), PRAZO_COM_COPIA_MS);
+  try {
+    // Import dinâmico: outbox.js e offlineDecks.js importam este arquivo.
+    const { contar, sincronizar } = await import("./outbox.js");
+    for (let tentativa = 0; tentativa < 3; tentativa++) {
+      // Com resposta ainda por enviar, o servidor contaria a história de
+      // antes dela: o card estudado voltaria a aparecer como pendente.
+      if (contar() > 0 && (await sincronizar()).restantes > 0) { aoServirCopia?.(true); return null; }
+      const { dados, atual } = await daRede({ avisarLentaMs: PRAZO_COM_COPIA_MS, prazoMs: PRAZO_POR_TRAS_MS });
+      if (!atual) continue; // a pessoa mexeu enquanto isto voava: pede de novo
+      if (JSON.stringify(dados) !== JSON.stringify(mostrado)) aoAtualizar?.(dados);
+      aoServirCopia?.(false);
+      return dados;
+    }
+  } catch (e) {
+    if (e instanceof NetworkException) aoServirCopia?.(true);
+    else aoFalhar?.(e);
+  } finally {
+    clearTimeout(demora);
+  }
+  return null;
+}
+
+const _offline = () => import("./offlineDecks.js");
+
+/** Cópia de um pedaço do retrato da conta (pastas, decks, números). */
+const _doRetrato = (campo, { validar, serve } = {}) => ({
+  validar,
+  ler: async () => {
+    const r = (await _offline()).lerRetrato(campo);
+    return r && serve && !serve(r.dados) ? { ...r, fresca: false } : r;
+  },
+  gravar: async (dados, inicio) => (await _offline()).guardarRetrato({ [campo]: dados }, inicio),
+});
 
 /**
  * Garante que o que chegou é uma LISTA.
@@ -235,14 +310,17 @@ async function _comQuedaParaOffline(caminho, lerLocal, { exigirRede = false, aoS
  * mostra sua mensagem de erro, com o resto do app de pé -- e o Sentry
  * continua vendo, porque é um erro de verdade.
  */
-async function _lista(promessa, oQue) {
-  const dados = await promessa;
-  if (!Array.isArray(dados)) {
+function _exigirLista(oQue) {
+  return (dados) => {
+    if (Array.isArray(dados)) return dados;
     const erro = new Error(`O servidor respondeu ${oQue} num formato inesperado.`);
     erro.formatoInesperado = true;
     throw erro;
-  }
-  return dados;
+  };
+}
+
+async function _lista(promessa, oQue) {
+  return _exigirLista(oQue)(await promessa);
 }
 
 // --- Funções específicas que as telas usam ---
@@ -257,7 +335,7 @@ export const api = {
   // `temCopiaLocal`: existe uma identidade lembrada no aparelho pra desenhar
   // a tela se esta chamada demorar (ver useAuth em App.jsx). Só então ela
   // ganha prazo -- mesma regra das leituras com cópia (ver
-  // _comQuedaParaOffline). É o que impede o app inteiro de ficar parado
+  // _lerComCopia). É o que impede o app inteiro de ficar parado
   // atrás do /auth/me numa rede lenta: medido em 25,8s até a Home aparecer,
   // com tudo já baixado, enquanto o mesmo app OFFLINE abria em 0,4s.
   eu: ({ temCopiaLocal = false } = {}) =>
@@ -331,14 +409,11 @@ export const api = {
     return r;
   },
 
-  // As quatro chamadas que desenham o Dashboard caem no retrato local
-  // quando não há rede -- é o que faz a tela offline ser IGUAL à online
-  // (mesma hierarquia, mesma trilha, decks nas pastas certas), em vez de
-  // virar uma lista chapada. Ver "Retrato da conta" em offlineDecks.js.
-  listarPastas: () => _lista(_comQuedaParaOffline(
-    "/folders",
-    async () => (await import("./offlineDecks.js")).pastasOffline(),
-  ), "a lista de pastas"),
+  // As chamadas que desenham o Dashboard têm cópia no retrato local (ver
+  // "Retrato da conta" em offlineDecks.js): é o que faz a tela abrir na
+  // hora e ficar IGUAL sem internet, em vez de virar uma lista chapada.
+  listarPastas: (opcoes) => _lerComCopia("/folders",
+    _doRetrato("pastas", { validar: _exigirLista("a lista de pastas") }), opcoes),
 
   criarPasta: (name, parent_id = null, color = null) =>
     request("/folders", { method: "POST", body: { name, parent_id, color } }),
@@ -348,10 +423,8 @@ export const api = {
 
   excluirPasta: (id) => request(`/folders/${id}`, { method: "DELETE" }),
 
-  listarDecks: () => _lista(_comQuedaParaOffline(
-    "/decks",
-    async () => (await import("./offlineDecks.js")).decksOffline(),
-  ), "a lista de decks"),
+  listarDecks: (opcoes) => _lerComCopia("/decks",
+    _doRetrato("decks", { validar: _exigirLista("a lista de decks") }), opcoes),
 
   criarDeck: (title, description = null, folder_id = null) =>
     request("/decks", { method: "POST", body: { title, description, folder_id } }),
@@ -429,21 +502,14 @@ export const api = {
       headers: requestId ? { "X-Request-ID": requestId } : undefined,
     }),
 
-  statsEstudo: (deckId, opcoes) => _comQuedaParaOffline(
-    `/study/decks/${deckId}/stats`,
-    async () => (await import("./offlineDecks.js")).statsOffline(deckId),
-    opcoes,
-  ),
+  statsEstudo: (deckId, opcoes) => _lerComCopia(`/study/decks/${deckId}/stats`, {
+    ler: async () => (await _offline()).lerStatsDoDeck(deckId),
+    gravar: async (dados) => (await _offline()).guardarStatsDoDeck(deckId, dados),
+  }, opcoes),
 
-  heatmapStats: () => _comQuedaParaOffline(
-    "/study/heatmap-stats",
-    async () => (await import("./offlineDecks.js")).heatmapOffline(),
-  ),
+  heatmapStats: (opcoes) => _lerComCopia("/study/heatmap-stats", _doRetrato("heatmap"), opcoes),
 
-  streak: () => _comQuedaParaOffline(
-    "/study/streak",
-    async () => (await import("./offlineDecks.js")).streakOffline(),
-  ),
+  streak: (opcoes) => _lerComCopia("/study/streak", _doRetrato("streak"), opcoes),
 
   // Tutor Inteligente: explicação didática sob demanda pra um card (ver
   // botão "Perguntar ao Tutor" em Aprender.jsx). Primeira chamada gera via
@@ -498,19 +564,18 @@ export const api = {
   // Antes disparava 1 request HTTP por deck (statsMultiplos em paralelo) —
   // GET /study/decks/stats calcula tudo no backend com queries em
   // quantidade fixa, independente de quantos decks existam.
-  statsMultiplos: (deckIds) => {
+  statsMultiplos: (deckIds, opcoes) => {
     if (deckIds.length === 0) return Promise.resolve({});
-    return _comQuedaParaOffline(
-      `/study/decks/stats?ids=${deckIds.join(",")}`,
-      async () => (await import("./offlineDecks.js")).statsOfflineTodos(),
-    );
+    return _lerComCopia(`/study/decks/stats?ids=${deckIds.join(",")}`,
+      // Falta algum deck no guardado: mostrar assim esconderia pendências.
+      _doRetrato("stats", { serve: (mapa) => deckIds.every(id => mapa[id]) }), opcoes);
   },
 
-  listarCards: (deckId, opcoes) => _lista(_comQuedaParaOffline(
-    `/decks/${deckId}/cards`,
-    async () => (await import("./offlineDecks.js")).cardsOffline(deckId),
-    opcoes,
-  ), "a lista de cards"),
+  listarCards: (deckId, opcoes) => _lerComCopia(`/decks/${deckId}/cards`, {
+    validar: _exigirLista("a lista de cards"),
+    ler: async () => (await _offline()).lerCardsDoDeck(deckId),
+    gravar: async (dados, inicio) => (await _offline()).guardarCardsDoDeck(deckId, dados, inicio),
+  }, opcoes),
 
   criarCard: (deckId, front, back) =>
     request(`/decks/${deckId}/cards`, { method: "POST", body: { front, back } }),

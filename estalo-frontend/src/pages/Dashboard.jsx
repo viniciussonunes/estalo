@@ -10,7 +10,7 @@ import ToggleTema from "../components/ToggleTema.jsx";
 import AvisoConfirmarEmail from "../components/AvisoConfirmarEmail.jsx";
 import Sino from "../components/Sino.jsx";
 import BotaoBaixarOffline from "../components/BotaoBaixarOffline.jsx";
-import { baixarDeck, guardarRetrato, listarBaixados, removerDeck } from "../offlineDecks.js";
+import { baixarDeck, decksDisponiveis, listarBaixados, removerDeck } from "../offlineDecks.js";
 
 /** Devolve o caminho (array de pastas) da raiz até `targetId` */
 function caminhoParaPasta(arvore, targetId, path = []) {
@@ -334,7 +334,11 @@ export default function Dashboard({ usuario, aoAtualizarUsuario, aoVerCards, aoE
   // Registro dos decks baixados. Fica em estado pra a lista e os ícones
   // re-renderizarem na hora que o usuário baixa/remove algo.
   const [baixados, setBaixados] = useState(() => listarBaixados());
-  const recarregarBaixados = useCallback(() => setBaixados(listarBaixados()), []);
+  const [disponiveis, setDisponiveis] = useState(() => decksDisponiveis());
+  const recarregarBaixados = useCallback(() => {
+    setBaixados(listarBaixados());
+    setDisponiveis(decksDisponiveis());
+  }, []);
 
   // Baixar/remover uma pasta = fazer isso com todos os decks dela. Em série
   // (não Promise.all) de propósito: são vários downloads e disparar todos
@@ -376,32 +380,50 @@ export default function Dashboard({ usuario, aoAtualizarUsuario, aoVerCards, aoE
     try { localStorage.setItem("dashboard_view_mode", viewMode); } catch { /* localStorage indisponível */ }
   }, [viewMode]);
 
+  // Exclusão ainda no prazo do "Desfazer": o servidor continua mandando o
+  // item, e uma atualização por trás o traria de volta pra tela.
+  const excluindo = useRef(false);
+  excluindo.current = exclusoesPendentes.length > 0;
+
   const carregar = useCallback(async () => {
     setErro("");
     try {
-      const [novaArvore, novosDecks] = await Promise.all([
-        api.listarPastas(),
-        api.listarDecks(),
-      ]);
-      setArvore(novaArvore);
-      setTodosDecks(novosDecks);
-      // Retrato da conta pra próxima vez que faltar internet: é o que faz
-      // o Dashboard offline manter a MESMA cara (hierarquia, trilha, decks
-      // nas pastas certas) em vez de virar uma lista chapada.
-      // Ver offlineDecks.js. Só grava o que veio da REDE -- quando estes
-      // dados já vieram do próprio retrato, regravar seria só ruído.
-      if (navigator.onLine) guardarRetrato({ pastas: novaArvore, decks: novosDecks });
-
-      // Carrega stats de todos os decks numa única chamada (sem bloquear a UI)
-      if (novosDecks.length > 0) {
+      // Abre com o retrato guardado e se atualiza por trás (ver
+      // _lerComCopia em api.js). `novas` cobre a ordem trocada: a
+      // atualização de uma lista chegar antes de a outra terminar.
+      const novas = {};
+      const buscarStats = (decks) => {
+        if (decks.length === 0) return;
         setStatsCarregando(true);
-        api.statsMultiplos(novosDecks.map(d => d.id))
-          .then(mapa => {
-            setStatsMap(mapa);
-            if (navigator.onLine) guardarRetrato({ stats: mapa });
-          })
+        // Todos os decks numa única chamada, sem bloquear a UI.
+        api.statsMultiplos(decks.map(d => d.id), {
+          copiaPrimeiro: true,
+          aoAtualizar: mapa => { if (!excluindo.current) setStatsMap(mapa); },
+        })
+          .then(setStatsMap)
           .finally(() => setStatsCarregando(false));
-      }
+      };
+      const [novaArvore, novosDecks] = await Promise.all([
+        api.listarPastas({
+          copiaPrimeiro: true,
+          aoAtualizar: pastas => { if (!excluindo.current) { novas.pastas = pastas; setArvore(pastas); } },
+        }),
+        api.listarDecks({
+          copiaPrimeiro: true,
+          aoAtualizar: decks => {
+            if (excluindo.current) return;
+            const conhecidos = new Set((novas.decks ?? novas.mostrados ?? []).map(d => d.id));
+            novas.decks = decks;
+            setTodosDecks(decks);
+            // Deck criado em outro aparelho: os números dele não vieram.
+            if (novas.mostrados && decks.some(d => !conhecidos.has(d.id))) buscarStats(decks);
+          },
+        }),
+      ]);
+      setArvore(novas.pastas ?? novaArvore);
+      novas.mostrados = novas.decks ?? novosDecks;
+      setTodosDecks(novas.mostrados);
+      buscarStats(novas.mostrados);
       setFalhouCarregar(false);
     } catch (err) {
       // Só chega aqui se nem a rede nem o retrato local responderam --
@@ -981,6 +1003,7 @@ export default function Dashboard({ usuario, aoAtualizarUsuario, aoVerCards, aoE
                           aoEstudar={aoEstudar} iniciarEdicao={iniciarEdicao} abrirMover={abrirMover}
                           excluirDeck={excluirDeck}
                           baixado={Boolean(baixados[deck.id])}
+                          disponivel={disponiveis.has(String(deck.id))}
                           aoBaixar={async () => { await baixarDeck(deck); recarregarBaixados(); }}
                           aoRemoverOffline={async () => { await removerDeck(deck.id); recarregarBaixados(); }}
                         />
@@ -1081,7 +1104,7 @@ export default function Dashboard({ usuario, aoAtualizarUsuario, aoVerCards, aoE
 function AcoesDeck({
   deck, stats, temCriticos, temPendentes,
   aoEstudar, iniciarEdicao, abrirMover, excluirDeck,
-  baixado, aoBaixar, aoRemoverOffline,
+  baixado, disponivel, aoBaixar, aoRemoverOffline,
 }) {
   const [maisAberto, setMaisAberto] = useState(false);
   const online = useOnline();
@@ -1090,7 +1113,9 @@ function AcoesDeck({
   // lugar certo -- some só a possibilidade de estudá-lo. Escondê-lo faria
   // a tela mentir sobre o que existe na conta; deixá-lo clicável faria a
   // pessoa entrar num beco sem saída.
-  const estudoIndisponivel = !online && !baixado;
+  // Deck aberto há pouco também está guardado no aparelho. Inglês ainda
+  // depende do servidor pra escolher cada palavra.
+  const estudoIndisponivel = !online && (!disponivel || deck.formato === "vocabulario");
 
   return (
     <div className={`lista-acoes${maisAberto ? " lista-acoes-expandida" : ""}`}>
@@ -1606,16 +1631,16 @@ function VisaoGeral({ decks, pendentesReais, pendentesDesconhecidos = false }) {
   const [heatmapStats, setHeatmapStats] = useState({});
   const [heatmapCarregando, setHeatmapCarregando] = useState(true);
   useEffect(() => {
-    api.heatmapStats()
-      .then(h => { setHeatmapStats(h); if (navigator.onLine) guardarRetrato({ heatmap: h }); })
+    api.heatmapStats({ copiaPrimeiro: true, aoAtualizar: setHeatmapStats })
+      .then(setHeatmapStats)
       .catch(() => setHeatmapStats({}))
       .finally(() => setHeatmapCarregando(false));
   }, []);
 
   const [streak, setStreak] = useState(null);
   useEffect(() => {
-    api.streak()
-      .then(v => { setStreak(v); if (navigator.onLine) guardarRetrato({ streak: v }); })
+    api.streak({ copiaPrimeiro: true, aoAtualizar: setStreak })
+      .then(setStreak)
       .catch(() => setStreak(null));
   }, []);
 

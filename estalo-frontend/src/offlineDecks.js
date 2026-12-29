@@ -17,6 +17,7 @@
 // Não usa IndexedDB porque a Cache API resolve com API menor e sem
 // dependência nova; o projeto inteiro é sem bibliotecas de estado.
 import { api, token } from "./api.js";
+import { continuaValendo, sujar } from "./frescor.js";
 
 const CHAVE_REGISTRO = "estalo_decks_offline";
 const CACHE_DADOS = "estalo-deck-dados";
@@ -84,19 +85,15 @@ export async function baixarDeck(deck) {
   // acontecer (os botões de baixar ficam desabilitados quando a conexão
   // não está ok), mas a invariante é desta função, não da tela: basta a
   // conexão degradar DEPOIS do clique pra leitura cair no prazo de 3s e
-  // servir a própria cópia (ver _comQuedaParaOffline).
-  const [cards, stats] = await Promise.all([
-    api.listarCards(deck.id, { exigirRede: true }),
-    api.statsEstudo(deck.id, { exigirRede: true }).catch(() => null), // stats é enfeite: se falhar, o deck ainda serve pra estudar
-  ]);
-
-  const cache = await caches.open(CACHE_DADOS);
-  await cache.put(
-    _chaveCache(uid, deck.id),
-    new Response(JSON.stringify({ cards, stats }), {
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
+  // servir a própria cópia (ver _lerComCopia).
+  // As duas leituras já guardam o que trazem (ver guardarCardsDoDeck).
+  // stats é enfeite: se falhar, o deck ainda serve pra estudar.
+  const cards = await api.listarCards(deck.id, { exigirRede: true });
+  await api.statsEstudo(deck.id, { exigirRede: true }).catch(() => null);
+  if (!(await lerCardsDoDeck(deck.id))) {
+    // A pessoa mexeu em algo durante o download e a leitura foi recusada.
+    await guardarCardsDoDeck(deck.id, cards, 0);
+  }
 
   const reg = _lerRegistro();
   reg[_chaveRegistro(uid, deck.id)] = {
@@ -115,27 +112,230 @@ export async function removerDeck(deckId) {
   const reg = _lerRegistro();
   delete reg[_chaveRegistro(uid, deckId)];
   _gravarRegistro(reg);
-  try {
-    const cache = await caches.open(CACHE_DADOS);
-    await cache.delete(_chaveCache(uid, deckId));
-  } catch {
-    // Cache API indisponível -- o registro já saiu, que é o que a UI lê.
-  }
+  await _apagarCopia(uid, deckId);
 }
 
-/** Cards guardados de um deck, ou null se ele não foi baixado. */
-export async function cardsOffline(deckId) {
-  const uid = token.usuarioId();
-  if (!uid) return null;
+// ===================================================================
+//  Cópia dos cards (decks baixados e decks abertos há pouco)
+// ===================================================================
+//
+// Todo deck aberto fica guardado sozinho, pra reabrir na hora e funcionar
+// se o sinal cair. É diferente de "baixado" (escolha da pessoa, com selo e
+// lista em /conta): a guarda automática tem teto e sai quando ela sai da
+// conta.
+const CHAVE_ABERTOS = "estalo_decks_abertos"; // { "uid:deckId": último uso }
+const MAX_ABERTOS = 40;
+
+function _lerAbertos() {
+  try { return JSON.parse(localStorage.getItem(CHAVE_ABERTOS) || "{}"); } catch { return {}; }
+}
+function _gravarAbertos(m) {
+  try { localStorage.setItem(CHAVE_ABERTOS, JSON.stringify(m)); } catch { /* sem disco */ }
+}
+
+const memoria = new Map(); // chave do cache -> { cards, stats, buscadoEm, diaStats }
+const deckDoCard = new Map(); // `${uid}:${cardId}` -> deckId, montado na 1ª resposta
+let indexado = null;
+
+// Tudo que lê ou escreve a cópia passa por aqui, em ordem: duas respostas
+// seguidas leem-mudam-gravam o mesmo deck, e em paralelo uma apagaria a outra.
+let vez = Promise.resolve();
+function _naVez(fn) {
+  const p = vez.then(fn);
+  vez = p.catch(() => {});
+  return p;
+}
+
+async function _lerCopia(uid, deckId) {
+  const chave = _chaveCache(uid, deckId);
+  if (memoria.has(chave)) return memoria.get(chave);
   try {
-    const cache = await caches.open(CACHE_DADOS);
-    const resp = await cache.match(_chaveCache(uid, deckId));
-    if (!resp) return null;
-    return (await resp.json()).cards ?? null;
+    const resp = await (await caches.open(CACHE_DADOS)).match(chave);
+    const copia = resp ? await resp.json() : null;
+    if (!copia?.cards) return null;
+    memoria.set(chave, copia);
+    return copia;
   } catch {
     return null;
   }
 }
+
+async function _gravarCopia(uid, deckId, copia) {
+  const chave = _chaveCache(uid, deckId);
+  memoria.set(chave, copia);
+  try {
+    await (await caches.open(CACHE_DADOS)).put(chave, new Response(JSON.stringify(copia), {
+      headers: { "Content-Type": "application/json" },
+    }));
+  } catch {
+    // Cache API indisponível ou cheia: vale o que está em memória.
+  }
+}
+
+async function _apagarCopia(uid, deckId) {
+  return _naVez(async () => {
+    const abertos = _lerAbertos();
+    delete abertos[_chaveRegistro(uid, deckId)];
+    _gravarAbertos(abertos);
+    memoria.delete(_chaveCache(uid, deckId));
+    try { await (await caches.open(CACHE_DADOS)).delete(_chaveCache(uid, deckId)); } catch { /* o registro já saiu */ }
+  });
+}
+
+function _hoje() {
+  return _dia(new Date());
+}
+function _dia(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function _daquiA(dias) {
+  const d = new Date();
+  d.setDate(d.getDate() + dias);
+  return _dia(d);
+}
+
+/** Mesma conta de GET /study/decks/{id}/stats (routers/study.py), a partir dos cards. */
+export function statsDosCards(cards) {
+  const hoje = _hoje();
+  const s = { novos: 0, validando: 0, dominados: 0, criticos: 0, hoje: 0, due_now: 0 };
+  for (const c of cards) {
+    const reps = c.repetitions ?? 0;
+    if (reps === 0) s.novos++; else if (reps === 1) s.validando++; else s.dominados++;
+    if (!c.vence_em) s.due_now++;
+    else if (c.vence_em < hoje) { s.criticos++; s.due_now++; }
+    else if (c.vence_em === hoje) { s.hoje++; s.due_now++; }
+  }
+  return { total_cards: cards.length, ...s, new_cards: s.novos, validating: s.validando, dominated: s.dominados };
+}
+
+const _valeAinda = (copia, deckId) => continuaValendo(copia.buscadoEm, "decks", `deck:${deckId}`);
+
+export function lerCardsDoDeck(deckId) {
+  const uid = token.usuarioId();
+  if (!uid) return Promise.resolve(null);
+  return _naVez(async () => {
+    const copia = await _lerCopia(uid, deckId);
+    return copia && { dados: copia.cards, buscadoEm: copia.buscadoEm, fresca: _valeAinda(copia, deckId) };
+  });
+}
+
+export function lerStatsDoDeck(deckId) {
+  const uid = token.usuarioId();
+  if (!uid) return Promise.resolve(null);
+  return _naVez(async () => {
+    const copia = await _lerCopia(uid, deckId);
+    if (!copia) return null;
+    // Virou o dia: "vence hoje" de ontem é atrasado agora.
+    const dados = copia.stats && copia.diaStats === _hoje() ? copia.stats : statsDosCards(copia.cards);
+    return { dados, buscadoEm: copia.buscadoEm, fresca: _valeAinda(copia, deckId) };
+  });
+}
+
+/** `inicio`: quando a leitura começou (ver frescor.js). */
+export function guardarCardsDoDeck(deckId, cards, inicio) {
+  const uid = token.usuarioId();
+  if (!uid) return Promise.resolve();
+  return _naVez(async () => {
+    const antes = await _lerCopia(uid, deckId);
+    await _gravarCopia(uid, deckId, { stats: null, diaStats: null, ...antes, cards, buscadoEm: inicio });
+    for (const c of cards) deckDoCard.set(`${uid}:${c.id}`, deckId);
+
+    const reg = _lerRegistro();
+    const baixado = reg[_chaveRegistro(uid, deckId)];
+    if (baixado) {
+      _gravarRegistro({ ...reg, [_chaveRegistro(uid, deckId)]: { ...baixado, baixadoEm: new Date().toISOString(), totalCards: cards.length } });
+    }
+    const abertos = _lerAbertos();
+    abertos[_chaveRegistro(uid, deckId)] = Date.now();
+    const sobrando = Object.entries(abertos).filter(([k]) => !reg[k])
+      .sort((a, b) => b[1] - a[1]).slice(MAX_ABERTOS);
+    for (const [k] of sobrando) {
+      delete abertos[k];
+      const [u, d] = k.split(":");
+      memoria.delete(_chaveCache(u, d));
+      try { await (await caches.open(CACHE_DADOS)).delete(_chaveCache(u, d)); } catch { /* fica pra próxima */ }
+    }
+    _gravarAbertos(abertos);
+  });
+}
+
+export function guardarStatsDoDeck(deckId, stats) {
+  const uid = token.usuarioId();
+  if (!uid) return Promise.resolve();
+  return _naVez(async () => {
+    const copia = await _lerCopia(uid, deckId);
+    if (copia) await _gravarCopia(uid, deckId, { ...copia, stats, diaStats: _hoje() });
+  });
+}
+
+/** Ids dos decks que dá pra estudar sem internet: baixados + abertos há pouco. */
+export function decksDisponiveis() {
+  const uid = token.usuarioId();
+  const ids = new Set(Object.keys(listarBaixados()));
+  for (const k of Object.keys(_lerAbertos())) {
+    const [u, d] = k.split(":");
+    if (u === String(uid)) ids.add(d);
+  }
+  return ids;
+}
+
+/** Ao sair da conta: fica só o que a pessoa escolheu baixar. */
+export function esquecerAbertos() {
+  const uid = String(token.usuarioId());
+  const reg = _lerRegistro();
+  for (const k of Object.keys(_lerAbertos())) {
+    const [u, d] = k.split(":");
+    if (u === uid && !reg[k]) _apagarCopia(u, d);
+  }
+}
+
+/**
+ * Conta uma resposta na cópia do deck: sem isto, o card estudado voltaria
+ * como pendente até o servidor confirmar (ou o dia inteiro, sem internet).
+ *
+ * Com `quality` (na hora de responder) a data é estimada pela mesma regra do
+ * servidor; com `resultado` (quando ele confirma), é a de verdade.
+ */
+export function aplicarResposta(cardId, { quality, resultado }) {
+  const uid = token.usuarioId();
+  if (!uid) return Promise.resolve();
+  return _naVez(async () => {
+    const deckId = await _acharDeck(uid, cardId);
+    const copia = deckId === undefined ? null : await _lerCopia(uid, deckId);
+    const card = copia?.cards.find(c => c.id === cardId);
+    if (!card) { sujar("numeros"); return; } // deck não guardado: os números só o servidor sabe
+
+    let muda;
+    if (resultado?.next_due) {
+      const venc = new Date(/Z$|[+-]\d\d:\d\d$/.test(resultado.next_due) ? resultado.next_due : `${resultado.next_due}Z`);
+      muda = { repetitions: resultado.repetitions, vence_em: _dia(venc) };
+    } else if (quality === undefined || _ehVocabulario(deckId)) {
+      return; // o inglês usa outra regra (FSRS): espera o servidor
+    } else if (quality < 3) {
+      muda = { repetitions: 0, vence_em: _hoje() }; // errou: volta hoje mesmo
+    } else {
+      const reps = card.repetitions ?? 0;
+      muda = { repetitions: reps + 1, vence_em: _daquiA(reps === 0 ? 1 : 6) };
+    }
+    const cards = copia.cards.map(c => (c.id === cardId ? { ...c, ...muda } : c));
+    const stats = statsDosCards(cards);
+    await _gravarCopia(uid, deckId, { ...copia, cards, stats, diaStats: _hoje() });
+    _trocarNoRetrato(deckId, stats);
+  });
+}
+
+async function _acharDeck(uid, cardId) {
+  const chave = `${uid}:${cardId}`;
+  if (!deckDoCard.has(chave) && indexado !== uid) {
+    for (const d of decksDisponiveis()) {
+      for (const c of (await _lerCopia(uid, d))?.cards ?? []) deckDoCard.set(`${uid}:${c.id}`, Number(d));
+    }
+    indexado = uid;
+  }
+  return deckDoCard.get(chave);
+}
+
+const _ehVocabulario = (deckId) => _retrato()?.decks?.find(d => d.id === deckId)?.formato === "vocabulario";
 
 // ===================================================================
 //  Retrato da conta (pastas, decks, números)
@@ -160,21 +360,16 @@ export async function cardsOffline(deckId) {
 // fica desabilitada offline, ele não sai de sincronia sozinho.
 const CHAVE_RETRATO = "estalo_retrato_offline";
 
-/** Guarda o retrato atual. Chamado após uma carga bem-sucedida. */
-export function guardarRetrato({ pastas, decks, stats, heatmap, streak }) {
+/** Guarda pedaços do retrato ({ pastas, decks, stats, heatmap, streak }). */
+export function guardarRetrato(pedacos, inicio = Date.now()) {
   const uid = token.usuarioId();
   if (!uid) return;
   try {
     const todos = JSON.parse(localStorage.getItem(CHAVE_RETRATO) || "{}");
-    todos[uid] = {
-      ...(todos[uid] || {}),
-      ...(pastas !== undefined ? { pastas } : {}),
-      ...(decks !== undefined ? { decks } : {}),
-      ...(stats !== undefined ? { stats } : {}),
-      ...(heatmap !== undefined ? { heatmap } : {}),
-      ...(streak !== undefined ? { streak } : {}),
-      salvoEm: new Date().toISOString(),
-    };
+    const antes = todos[uid] || {};
+    const em = { ...antes.em };
+    for (const campo of Object.keys(pedacos)) em[campo] = inicio;
+    todos[uid] = { ...antes, ...pedacos, em, salvoEm: new Date().toISOString() };
     localStorage.setItem(CHAVE_RETRATO, JSON.stringify(todos));
   } catch {
     // Sem espaço/permissão: offline cai no estado antigo de "não carregou".
@@ -191,22 +386,27 @@ function _retrato() {
   }
 }
 
-export const pastasOffline = () => _retrato()?.pastas ?? null;
-export const decksOffline = () => _retrato()?.decks ?? null;
-export const statsOfflineTodos = () => _retrato()?.stats ?? null;
-export const heatmapOffline = () => _retrato()?.heatmap ?? null;
-export const streakOffline = () => _retrato()?.streak ?? null;
+/** Os números de um deck mudaram por uma resposta dada aqui. */
+function _trocarNoRetrato(deckId, stats) {
+  const r = _retrato();
+  if (r?.stats?.[deckId]) guardarRetrato({ stats: { ...r.stats, [deckId]: stats } }, r.em?.stats ?? 0);
+  sujar("sequencia"); // ofensiva e calendário do dia: só o servidor conta
+}
 
-/** Stats guardadas de um deck, ou null. */
-export async function statsOffline(deckId) {
-  const uid = token.usuarioId();
-  if (!uid) return null;
-  try {
-    const cache = await caches.open(CACHE_DADOS);
-    const resp = await cache.match(_chaveCache(uid, deckId));
-    if (!resp) return null;
-    return (await resp.json()).stats ?? null;
-  } catch {
-    return null;
+/** { dados, buscadoEm, fresca } de um pedaço do retrato, ou null. */
+export function lerRetrato(campo) {
+  const r = _retrato();
+  const dados = r?.[campo];
+  if (dados === undefined || dados === null) return null;
+  const buscadoEm = r.em?.[campo];
+  let fresca;
+  if (campo === "pastas" || campo === "decks") {
+    fresca = continuaValendo(buscadoEm, "conta");
+  } else {
+    // Número de ontem não abre a tela de hoje: "tudo em dia" ontem pode ser
+    // 20 cards vencidos agora, e quem acredita nisso pula o dia.
+    const escopos = campo === "stats" ? ["conta", "numeros"] : ["conta", "numeros", "sequencia"];
+    fresca = continuaValendo(buscadoEm, ...escopos) && _dia(new Date(buscadoEm)) === _hoje();
   }
+  return { dados, buscadoEm, fresca };
 }

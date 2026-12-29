@@ -58,6 +58,10 @@ function embaralhar(arr) {
 
 /** Hoje no relógio do aparelho, "AAAA-MM-DD" -- o mesmo fuso que o app
  *  manda ao servidor (X-User-Timezone), então bate com o `vence_em`. */
+// Começa com a cópia guardada; se ela for antiga, dá à rede até 1,2s pra
+// trazer a de agora. Depois de começar, os cards não mudam no meio.
+const COPIA_PRIMEIRO = { copiaPrimeiro: true, esperaMs: 1200 };
+
 function hojeLocal() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -146,12 +150,12 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
       // Revisão Geral: vencidos, os mais atrasados primeiro, no tamanho
       // de sessão da conta.
       const hoje = hojeLocal();
-      return api.listarCards(deck.id).then(cards => cards
+      return api.listarCards(deck.id, COPIA_PRIMEIRO).then(cards => cards
         .filter(c => estaVencido(c, hoje) && !jaRespondidos.current.has(c.id))
         .sort((a, b) => a.vence_em.localeCompare(b.vence_em))
         .slice(0, cardsPorSessao));
     }
-    return api.listarCards(deck.id);
+    return api.listarCards(deck.id, COPIA_PRIMEIRO);
   }
 
   const [fila, setFila]               = useState([]);

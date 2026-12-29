@@ -58,6 +58,9 @@ async function abrirLogado(page, rota = "/") {
     return json({});
   });
   await page.goto("/login");
+  // O app grava o tema dele ao montar. Sem esperar por isso, às vezes ele
+  // gravava "system" DEPOIS do "light" daqui, e o teste abria no tema errado.
+  await page.waitForFunction(() => localStorage.getItem("tema_estalo") !== null);
   await page.evaluate((t) => {
     localStorage.setItem("estalo_token", t);
     localStorage.setItem("estalo_ultimo_usuario", JSON.stringify({ id: 1, email: "estudante@estalo.dev" }));

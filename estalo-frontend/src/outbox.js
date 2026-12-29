@@ -17,6 +17,8 @@
 //   - cada entrada carrega `respondidoEm`, e o backend ancora histórico e
 //     SM-2 nessa data -- 3 dias de estudo offline não colapsam em "hoje".
 import { api, token, NetworkException } from "./api.js";
+import { marcarMudanca, sujar } from "./frescor.js";
+import { aplicarResposta } from "./offlineDecks.js";
 
 const CHAVE = "estalo_outbox_respostas";
 
@@ -25,7 +27,7 @@ const CHAVE = "estalo_outbox_respostas";
 // recentes são as que ainda têm chance de importar pro usuário.
 const MAX_ENTRADAS = 500;
 
-let sincronizando = false;
+let emVoo = null; // a sincronização em andamento, se houver
 
 // Plano B pra quando o localStorage não aceita gravar (janela anônima,
 // armazenamento cheio): a resposta fica pelo menos em memória, e ainda tem
@@ -81,6 +83,8 @@ export function enfileirar({ cardId, quality, ignorarElegibilidade = false }) {
     ignorarElegibilidade,
     respondidoEm: new Date().toISOString(),
   };
+  marcarMudanca();
+  aplicarResposta(cardId, { quality }); // a cópia do deck já conta esta resposta
   if (_gravar([..._ler(), entrada])) return true;
   filaMemoria.push(entrada);
   return false;
@@ -118,31 +122,44 @@ function _vaiPassarDepois(status) {
   return status === 401 || status === 403 || status === 429 || (status >= 500 && status <= 599);
 }
 
-export async function sincronizar() {
-  if (sincronizando) return { enviadas: 0, descartadas: 0, restantes: contar() };
+export function sincronizar() {
+  // Quem chega no meio espera a que está em andamento (ela também leva o
+  // que for enfileirado enquanto isso), em vez de voltar na hora achando
+  // que a resposta já subiu. `descartadas` fica com quem começou, pra o
+  // aviso não sair duas vezes.
+  if (emVoo) return emVoo.then(() => ({ enviadas: 0, descartadas: 0, restantes: contar() }));
   const uid = token.usuarioId();
-  if (!uid) return { enviadas: 0, descartadas: 0, restantes: 0 }; // deslogado
+  if (!uid) return Promise.resolve({ enviadas: 0, descartadas: 0, restantes: 0 }); // deslogado
+  emVoo = _esvaziar(uid);
+  return emVoo;
+}
 
-  sincronizando = true;
+async function _esvaziar(uid) {
   let enviadas = 0;
   let descartadas = 0;
+  // Com a fila vazia, tudo abaixo rodaria antes de `emVoo` receber esta
+  // promessa -- e o finally a apagaria cedo demais, travando a fila.
+  await null;
   try {
     // Ordem cronológica: respostas do mesmo card precisam ser aplicadas na
     // sequência em que aconteceram pro SM-2 fazer sentido.
-    const minhas = _tudo().filter(e => e.userId === uid);
-    const concluidas = new Set();
-
-    for (const entrada of minhas) {
+    for (;;) {
+      const entrada = _tudo().find(e => e.userId === uid);
+      if (!entrada) break;
       try {
-        await api.responderCard(
+        const resultado = await api.responderCard(
           entrada.cardId,
           entrada.quality,
           entrada.ignorarElegibilidade,
           entrada.id,
           entrada.respondidoEm,
         );
-        concluidas.add(entrada.id);
         enviadas++;
+        marcarMudanca();
+        // Agora com a data de verdade, a que o servidor calculou -- a não
+        // ser que já exista resposta mais nova do mesmo card na fila.
+        const outra = _tudo().some(e => e.userId === uid && e.cardId === entrada.cardId && e.id !== entrada.id);
+        if (!outra) aplicarResposta(entrada.cardId, { resultado });
       } catch (e) {
         if (e instanceof NetworkException) break; // conexão caiu: para e guarda o resto
         if (_vaiPassarDepois(e.status)) {
@@ -150,24 +167,20 @@ export async function sincronizar() {
           // servidor de pé). Guarda e para -- as próximas da fila baterão
           // no mesmo muro, e reenviar é seguro: o X-Request-ID torna o
           // reenvio idempotente no backend.
-          console.warn(`[outbox] adiando ${minhas.length - enviadas} resposta(s): servidor respondeu ${e.status}`);
+          console.warn(`[outbox] adiando ${contar()} resposta(s): servidor respondeu ${e.status}`);
           break;
         }
         console.error("[outbox] descartando resposta que o servidor recusou:", e.message);
-        concluidas.add(entrada.id);
         descartadas++;
+        sujar("conta", "decks"); // a cópia contou uma resposta que não valeu
       }
-    }
-
-    if (concluidas.size > 0) {
-      // Relê antes de gravar: uma resposta nova pode ter sido enfileirada
-      // enquanto o await acima estava em voo.
-      _gravar(_ler().filter(e => !concluidas.has(e.id)));
-      filaMemoria = filaMemoria.filter(e => !concluidas.has(e.id));
+      // Uma por uma, e relendo do disco: fechar o app no meio não reenvia o
+      // que já foi, e o que entrou na fila durante o await não se perde.
+      _gravar(_ler().filter(e => e.id !== entrada.id));
+      filaMemoria = filaMemoria.filter(e => e.id !== entrada.id);
     }
   } finally {
-    sincronizando = false;
+    emVoo = null;
   }
-
   return { enviadas, descartadas, restantes: contar() };
 }

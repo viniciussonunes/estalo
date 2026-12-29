@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import { Routes, Route, Navigate, useNavigate, useLocation, useParams } from "react-router-dom";
-import { api, token, NetworkException } from "./api.js";
+import { api, token } from "./api.js";
 import { assinarFimDeSessao } from "./sessao.js";
+import { esquecerAbertos } from "./offlineDecks.js";
 import { useToast } from "./hooks/ToastContext.jsx";
 import Auth from "./pages/Auth.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
@@ -29,13 +30,20 @@ function _lembrarUsuario(u) {
 }
 
 function _usuarioLembrado() {
-  try { return JSON.parse(localStorage.getItem(CHAVE_USUARIO) || "null"); } catch { return null; }
+  try {
+    const u = JSON.parse(localStorage.getItem(CHAVE_USUARIO) || "null");
+    // Só vale se for o dono do crachá atual.
+    return u && String(u.id) === String(token.usuarioId()) ? u : null;
+  } catch { return null; }
 }
 
 function useAuth() {
   const mostrarToast = useToast();
-  const [usuario, setUsuario] = useState(null);
-  const [carregando, setCarregando] = useState(true);
+  // Quem já entrou neste aparelho abre direto, sem esperar o /auth/me: num
+  // sinal que não responde ele sozinho custava 4s antes da primeira tela. Se
+  // o crachá não valer mais, a resposta (401) encerra a sessão logo depois.
+  const [usuario, setUsuario] = useState(_usuarioLembrado);
+  const [carregando, setCarregando] = useState(() => !_usuarioLembrado());
 
   useEffect(() => {
     if (!token.get()) { setCarregando(false); return; }
@@ -50,29 +58,25 @@ function useAuth() {
         if (token.get()) setUsuario(_lembrarUsuario(u));
       })
       .catch(err => {
-        // Distinguir os dois motivos importa MUITO pro modo offline:
-        //
-        //  - Falha de REDE (queda, ou rede lenta demais -- a lenta chega
-        //    aqui como ConexaoLentaException, subclasse de NetworkException):
-        //    o token provavelmente continua válido, só não dá pra confirmar
-        //    agora. Limpar aqui (o que o código fazia antes, pra qualquer
-        //    erro) jogava o usuário na tela de login justamente quando ele
-        //    não tem como logar -- beco sem saída. Então segue logado com a
-        //    última identidade conhecida; a primeira request de verdade que
-        //    voltar 401 é que decide.
-        //  - Qualquer outro erro (401/403 = token inválido ou expirado):
-        //    aí sim é deslogar pra valer.
-        if (err instanceof NetworkException) {
-          setUsuario(_usuarioLembrado());
-        } else {
+        // Só o servidor dizendo que o crachá não vale (401/403) encerra a
+        // sessão. Todo o resto -- queda, rede lenta, erro 500, a página
+        // fechada no meio da leitura -- não diz nada sobre o crachá, e
+        // apagá-lo jogaria no login quem talvez nem tenha como entrar de
+        // novo. Segue com a última identidade conhecida; a primeira request
+        // que voltar 401 é que decide.
+        if (err.status === 401 || err.status === 403) {
           token.clear();
           try { localStorage.removeItem(CHAVE_USUARIO); } catch { /* ignora */ }
+          setUsuario(null);
+        } else if (token.get()) {
+          setUsuario(_usuarioLembrado());
         }
       })
       .finally(() => setCarregando(false));
   }, []);
 
   function sair() {
+    esquecerAbertos(); // antes do token: é ele que diz de quem são
     token.clear();
     try { localStorage.removeItem(CHAVE_USUARIO); } catch { /* ignora */ }
     setUsuario(null);

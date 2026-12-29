@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { api, QuotaExceededException } from "../api.js";
 import useUndoableDelete from "../hooks/useUndoableDelete.js";
 import useOnline from "../hooks/useOnline.js";
-import { baixarDeck, estaBaixado } from "../offlineDecks.js";
 import UndoToasts from "../components/UndoToasts.jsx";
 import Modal from "../components/Modal.jsx";
 import ToggleTema from "../components/ToggleTema.jsx";
@@ -33,6 +32,8 @@ export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar
   // "Desfazer" expirar sem clique (ver useUndoableDelete.js) -- substitui
   // o antigo confirm() nativo.
   const { pendentes: exclusoesPendentes, disparar: dispararExclusao, desfazer: desfazerExclusao } = useUndoableDelete();
+  const excluindo = useRef(false);
+  excluindo.current = exclusoesPendentes.length > 0;
   const online = useOnline();
 
   // Modal
@@ -70,9 +71,17 @@ export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar
     setErro("");
     setVeioDaCopia(false);
     try {
+      // Abre com a cópia guardada e se atualiza por trás (ver _lerComCopia
+      // em api.js) -- a própria leitura renova a cópia, baixado ou não.
       const [listaCards, dadosStats] = await Promise.all([
-        api.listarCards(deck.id, { aoServirCopia: () => setVeioDaCopia(true) }),
-        api.statsEstudo(deck.id),
+        api.listarCards(deck.id, {
+          copiaPrimeiro: true,
+          // Exclusão no prazo do "Desfazer": o servidor ainda tem o card.
+          aoAtualizar: lista => { if (!excluindo.current) setCards(lista); },
+          aoServirCopia: setVeioDaCopia,
+          aoFalhar: err => setErro(err.message),
+        }),
+        api.statsEstudo(deck.id, { copiaPrimeiro: true, aoAtualizar: setStats }),
       ]);
       setCards(listaCards);
       setStats(dadosStats);
@@ -84,16 +93,6 @@ export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar
   }, [deck.id]);
 
   useEffect(() => { carregarCards(); }, [carregarCards]);
-
-  // Deck baixado + com internet = atualiza a cópia local em silêncio.
-  // Decisão do usuário: manter atualizado sem ele precisar pensar nisso,
-  // e só do deck que ele está abrindo (não de todos no boot) -- gasta
-  // dados só do que vai ser estudado. Falha aqui não importa: a cópia
-  // antiga continua valendo, é melhor que nada.
-  useEffect(() => {
-    if (!online || !estaBaixado(deck.id)) return;
-    baixarDeck(deck).catch(() => { /* mantém a cópia anterior */ });
-  }, [online, deck]);
 
   // Atalho 'C' abre o modal. Fechar com Escape é responsabilidade do
   // próprio <Modal> -- aqui não dava certo: este handler desiste quando o
@@ -331,7 +330,7 @@ export default function Cards({ deck, aoVoltar, aoEstudar, aoAprender, aoRevisar
             linha diz o que isso significa PARA ESTA LISTA. */}
         {veioDaCopia && (
           <p className="aviso-copia-local">
-            Lista da sua cópia baixada — o que você criou em outro aparelho pode não aparecer aqui.
+            Lista guardada no aparelho — o que você criou em outro aparelho pode não aparecer aqui.
           </p>
         )}
 

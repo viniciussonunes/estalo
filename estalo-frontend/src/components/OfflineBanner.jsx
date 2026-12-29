@@ -21,7 +21,7 @@ export default function OfflineBanner() {
   return createPortal(
     <div className="offline-banner" role="status" aria-live="polite">
       <span className="offline-banner-ponto" aria-hidden="true" />
-      {conexao === "lenta" ? "Conexão lenta · Usando sua cópia baixada" : "Sem conexão · Modo offline"}
+      {conexao === "lenta" ? "Conexão lenta · Usando a cópia do aparelho" : "Sem conexão · Modo offline"}
     </div>,
     document.body,
   );
