@@ -187,12 +187,24 @@ function Diferenca({ certo, dela }) {
   return <>{certo.slice(0, i)}<u>{certo.slice(i, certo.length - j)}</u>{certo.slice(certo.length - j)}</>;
 }
 
-const ESCRITA_VAZIA = { resposta: "", dica: false, fase: "pergunta", resultado: null };
+const ESCRITA_VAZIA = { resposta: "", dica: false, fase: "pergunta", resultado: null, copiada: false };
+
+// Depois de errar, a pessoa escreve a palavra certa antes de seguir. A
+// palavra está à vista, então a comparação só olha letras e números: acento,
+// hífen ou apóstrofo que o teclado do celular não tem não pode prender ninguém.
+function soLetras(texto) {
+  return String(texto || "").normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function faltaCopiar(escrita, forma) {
+  const veredito = escrita.fase === "resultado" ? escrita.resultado?.veredito : null;
+  return (veredito === "errado" || veredito === "naosei") && !escrita.copiada && soLetras(forma) !== "";
+}
 
 const TITULO_VEREDITO = { certo: "✓ Certo", quase: "≈ Quase", errado: "✗ Não é essa", naosei: "Era esta", semia: "Confira você" };
 const TITULO_OUVIR = { ...TITULO_VEREDITO, errado: "✗ Não foi isso", naosei: "Foi dito" };
 
-function ResultadoEscrita({ resultado, forma, ouvindo = false }) {
+function ResultadoEscrita({ resultado, forma, ouvindo = false, copiando = false }) {
   const { veredito, resposta, explicacao } = resultado;
   const classe = veredito === "naosei" ? "errado" : veredito === "semia" ? "quase" : veredito;
   let corpo = null;
@@ -212,14 +224,37 @@ function ResultadoEscrita({ resultado, forma, ouvindo = false }) {
     <div className={`vc-esc-res ${classe}`} role="status">
       <p className="vc-esc-res-titulo">{(ouvindo ? TITULO_OUVIR : TITULO_VEREDITO)[veredito]}</p>
       {corpo}
+      {copiando && <><p className="vc-esc-certa" lang="en"><b>{forma}</b></p><p>Escreva na frase para continuar.</p></>}
       {resultado.ia && <p className="vc-esc-quem">Corrigido pela IA</p>}
     </div>
+  );
+}
+
+function CopiarCerta({ lac, aoAcertar }) {
+  const campoRef = useRef(null);
+  const [texto, setTexto] = useState("");
+  const certo = soLetras(lac.forma);
+  const torto = !certo.startsWith(soLetras(texto));
+  useEffect(() => { campoRef.current?.focus(); }, []);
+  return (
+    <>
+      <p className="vc-esc-en" lang="en">
+        {lac.antes}
+        <input ref={campoRef} className={`vc-esc-lacuna${torto ? " vc-esc-torto" : ""}`} value={texto} lang="en"
+          style={{ width: `${Math.max(lac.forma.length + 2, 8)}ch` }}
+          aria-label="Escreva a palavra certa" aria-invalid={torto} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+          onChange={(e) => { setTexto(e.target.value); if (soLetras(e.target.value) === certo) aoAcertar(); }} />
+        {lac.depois}
+      </p>
+      <p className="vc-esc-torto-aviso" role="status">{torto ? "Confira as letras com a palavra acima." : ""}</p>
+    </>
   );
 }
 
 function FrenteEscrever({ card, lac, ouvindo, escrita, setEscrita, aoConferir, aoNaoSei, aoSemSom, frenteRef, tocada, aoTocar, children }) {
   const campoRef = useRef(null);
   const { fase, resultado, dica, resposta } = escrita;
+  const copiando = faltaCopiar(escrita, lac.forma);
   useEffect(() => { if (fase === "pergunta") campoRef.current?.focus(); }, [fase, card.card_id]);
   const dicaTexto = lac.forma.split("").map((c, i) => (c === " " ? " " : i === 0 ? c : "_")).join(" ");
   const inteira = semNegrito(card.frase.en);
@@ -286,10 +321,14 @@ function FrenteEscrever({ card, lac, ouvindo, escrita, setEscrita, aoConferir, a
         </>
       ) : (
         <>
-          <ResultadoEscrita resultado={resultado} forma={lac.forma} ouvindo={ouvindo} />
-          <p className="vc-frase vc-esc-inteira" lang="en">
-            <FraseTocavel texto={card.frase.en} tocada={tocada} aoTocar={aoTocar} />
-          </p>
+          <ResultadoEscrita resultado={resultado} forma={lac.forma} ouvindo={ouvindo} copiando={copiando} />
+          {copiando ? (
+            <CopiarCerta key={card.card_id} lac={lac} aoAcertar={() => setEscrita((x) => ({ ...x, copiada: true }))} />
+          ) : (
+            <p className="vc-frase vc-esc-inteira" lang="en">
+              <FraseTocavel texto={card.frase.en} tocada={tocada} aoTocar={aoTocar} />
+            </p>
+          )}
           {ouvindo && <p className="vc-frase-pt vc-ouv-pt">{card.frase.pt}</p>}
           <ComoSeFala fala={card.fala} />
           {temVoz && (ouvindo ? (
@@ -448,7 +487,8 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   // sem voz no aparelho vira escrever: a frase em português no lugar do som.
   const lac = card?.modo === "escrever" || card?.modo === "ouvir" ? lacunaDa(card.frase.en) : null;
   const ouvindo = Boolean(lac) && card.modo === "ouvir" && temVoz && !semSom;
-  const sugerida = lac && virado ? notaSugerida(escrita.resultado, escrita.dica) : null;
+  const copiando = Boolean(lac) && virado && faltaCopiar(escrita, lac.forma);
+  const sugerida = lac && virado && !copiando ? notaSugerida(escrita.resultado, escrita.dica) : null;
 
   function trocarSom(desligar) {
     guardarSemSom(desligar);
@@ -497,7 +537,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   }
 
   async function responder(tecla) {
-    if (!card || !virado || enviando) return;
+    if (!card || !virado || copiando || enviando) return;
     setEnviando(true);
     setErro("");
     // Fila primeiro (ver outbox.js): a resposta fica guardada no aparelho
@@ -710,7 +750,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
               <button className="botao-principal botao-mostrar" onClick={mostrar}>Mostrar resposta</button>
               <p className="vc-atalho"><kbd>espaço</kbd> mostra a resposta</p>
             </>
-          )) : (
+          )) : copiando ? null : (
             <>
               {!lac && <div className="cartao-divisor" />}
               {!lac && <div className="vc-verso">

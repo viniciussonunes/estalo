@@ -4250,6 +4250,9 @@ button.gastos-linha[aria-pressed="true"] { background: var(--violeta-suave); }
 .vc-esc-res s { color: var(--perigo); text-decoration-thickness: 2px; }
 .vc-esc-diff { font-weight: 700; }
 .vc-esc-diff u { text-decoration: none; background: rgba(245, 158, 11, .35); border-radius: 2px; }
+.vc-esc-res .vc-esc-certa { font-size: 1.2rem; overflow-wrap: anywhere; }
+.vc-esc-lacuna.vc-esc-torto { color: var(--perigo); background: var(--perigo-suave); border-bottom-color: var(--perigo); }
+.vc-esc-torto-aviso { min-height: 1.3em; margin: 0; font-size: .85rem; color: var(--perigo); text-align: center; }
 .vc-esc-quem { font-size: .75rem; color: var(--tinta-suave); }
 .vc-esc-inteira { margin-top: 1rem; }
 .vc-nota-sugerida { position: relative; outline: 2px solid currentColor; outline-offset: 2px; }

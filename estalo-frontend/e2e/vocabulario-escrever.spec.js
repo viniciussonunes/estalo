@@ -8,6 +8,8 @@
  *     aparelho, sem chamar a IA; o resto vai pro POST /conferir;
  *   - depois de conferir, um dos 4 botões vem sugerido e o Enter usa ele;
  *     sem a IA, a pessoa escolhe (nada sugerido);
+ *   - errou ou não soube: escreve a palavra certa na lacuna antes de as
+ *     notas aparecerem (29/12/2026);
  *   - card "ouvir" (22/12/2026): o app fala a frase em inglês e a pessoa
  *     digita o que ouviu; a tradução só aparece depois; devagar conta como
  *     ajuda; sem voz no aparelho, vira o card de escrever.
@@ -87,6 +89,7 @@ async function abrir(page, { fila, conferir = null } = {}) {
 }
 
 const campo = (page) => page.getByRole("textbox", { name: "Palavra que falta" });
+const copia = (page) => page.getByRole("textbox", { name: "Escreva a palavra certa" });
 const sugerida = (page) => page.locator(".vc-nota-sugerida");
 
 test("card de escrever: frase em português, lacuna em inglês, e a palavra escondida", async ({ page }) => {
@@ -147,6 +150,7 @@ test("resposta diferente vai à IA, que explica; errado sugere Errei", async ({ 
   await expect(page.locator(".vc-esc-res s")).toHaveText("currently");
   await expect(page.getByText("Currently é atualmente; actually é na verdade.")).toBeVisible();
   await expect(page.getByText("Corrigido pela IA")).toBeVisible();
+  await copia(page).fill("actually");
   await expect(sugerida(page)).toContainText("Errei");
   expect(ref.conferidos).toEqual([{
     card_id: 1, resposta: "currently", frase_en: ACTUALLY.frase.en, frase_pt: ACTUALLY.frase.pt, modo: "escrever",
@@ -185,6 +189,8 @@ test("outra palavra com uma letra de diferença vai à IA; espaço sobrando é s
   await campo(page).press("Enter");
   await expect(page.getByText("Though é embora.")).toBeVisible();
   expect(ref.conferidos).toHaveLength(1);
+  await copia(page).fill("thought");
+  await expect(sugerida(page)).toContainText("Errei");
   await page.keyboard.press("Enter");
 
   await campo(page).fill("bottle neck");
@@ -219,11 +225,61 @@ test("não sei mostra a resposta e sugere Errei", async ({ page }) => {
   const ref = await abrir(page, { fila: [ACTUALLY] });
   await page.getByRole("button", { name: "Não sei" }).click();
   await expect(page.locator(".vc-esc-res")).toContainText("Era esta");
+  await copia(page).fill("actually");
   await expect(page.locator(".vc-esc-inteira b")).toHaveText("actually");
   await expect(sugerida(page)).toContainText("Errei");
   await page.keyboard.press("Enter");
   await expect.poll(() => ref.respostas).toEqual([expect.objectContaining({ card: 1, quality: 1 })]);
   expect(ref.conferidos).toHaveLength(0);
+});
+
+test("errou: só segue depois de escrever a palavra certa na lacuna", async ({ page }) => {
+  const ref = await abrir(page, { fila: [ROLL_OUT, ACTUALLY], conferir: { veredito: "errado", explicacao: "Launch é lançar de uma vez.", aceita: "" } });
+  await campo(page).fill("launched");
+  await campo(page).press("Enter");
+  await expect(page.locator(".vc-esc-res.errado")).toContainText("Launch é lançar de uma vez.");
+  await expect(page.locator(".vc-esc-certa")).toContainText("rolled out");
+  await expect(copia(page)).toBeFocused();
+  await expect(page.locator(".vc-notas")).toHaveCount(0);
+
+  // Nem Enter, nem atalho de nota fora do campo passam por cima.
+  await copia(page).press("Enter");
+  await copia(page).blur();
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  expect(ref.respostas).toHaveLength(0);
+
+  await copia(page).pressSequentially("rollo");
+  await expect(copia(page)).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText("Confira as letras")).toBeVisible();
+  await copia(page).fill("");
+  await copia(page).pressSequentially("Rolled out");
+  await expect(page.locator(".vc-esc-inteira b")).toHaveText("rolled out");
+  await expect(sugerida(page)).toContainText("Errei");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".vc-esc-pt mark")).toHaveText("Na verdade");
+  expect(ref.respostas).toEqual([expect.objectContaining({ card: 2, quality: 1 })]);
+
+  // O card seguinte começa do zero.
+  await page.getByRole("button", { name: "Não sei" }).click();
+  await expect(copia(page)).toHaveValue("");
+  await expect(page.locator(".vc-notas")).toHaveCount(0);
+});
+
+test("escrever a certa: acento e hífen que o teclado não tem não prendem ninguém", async ({ page }) => {
+  await abrir(page, { fila: [{ ...ACTUALLY, palavra: "naïve", frase: { en: "It is a **naïve‑looking** plan.", pt: "É um plano ingênuo." } }] });
+  await page.getByRole("button", { name: "Não sei" }).click();
+  await copia(page).fill("naive looking");
+  await expect(sugerida(page)).toContainText("Errei");
+});
+
+test("no celular, escrever a palavra certa cabe na tela", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await abrir(page, { fila: [ROLL_OUT] });
+  await page.getByRole("button", { name: "Não sei" }).click();
+  await expect(copia(page)).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
 test("IA fora do ar: mostra a frase certa e a pessoa escolhe a nota", async ({ page }) => {
@@ -328,6 +384,7 @@ test("ouvir: palavra diferente vai à IA como ditado; não entendi mostra o que 
 
   await page.getByRole("button", { name: "Não entendi" }).click();
   await expect(page.locator(".vc-esc-res")).toContainText("Foi dito");
+  await copia(page).fill("eventually");
   await expect(page.locator(".vc-esc-inteira b")).toHaveText("eventually");
   await expect(sugerida(page)).toContainText("Errei");
 });
