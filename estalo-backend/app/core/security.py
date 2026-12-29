@@ -12,7 +12,7 @@ Duas responsabilidades aqui:
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 from app.core.config import settings
 
@@ -75,7 +75,7 @@ def ler_token(token: str) -> tuple[str, int] | None:
     de uma vez (ver token_version em models/user.py)."""
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
-    except JWTError:
+    except jwt.PyJWTError:
         return None
     sub = payload.get("sub")
     if sub is None:

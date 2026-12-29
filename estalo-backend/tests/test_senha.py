@@ -228,7 +228,7 @@ def test_cracha_sem_versao_continua_valendo(client):
     fossem recusados, o deploy deslogaria TODO MUNDO de uma vez -- por
     isso ausente é lido como geração 1, que é o default da coluna.
     """
-    from jose import jwt
+    import jwt
     from app.core.config import settings
     from app.core.security import ALGORITHM
     from datetime import datetime, timedelta, timezone

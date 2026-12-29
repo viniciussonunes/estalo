@@ -1,8 +1,9 @@
 # ── Núcleo da API ──────────────────────────────────────────────────────────
-fastapi==0.115.0
+fastapi==0.170.1
+starlette==1.11.2             # base do FastAPI, fixada: sem isto a versão instalada muda sozinha
 uvicorn[standard]==0.32.0
 gunicorn==23.0.0              # servidor de produção (Render / Railway)
-python-multipart==0.0.12      # formulário de login OAuth2
+python-multipart==0.0.37      # formulário de login OAuth2
 
 # ── Banco de dados ─────────────────────────────────────────────────────────
 sqlalchemy==2.0.35
@@ -10,7 +11,7 @@ pydantic-settings==2.5.2
 psycopg2-binary==2.9.9        # driver PostgreSQL (produção); ignorado com SQLite
 
 # ── Autenticação ───────────────────────────────────────────────────────────
-python-jose[cryptography]==3.3.0
+pyjwt==2.15.1                 # crachá do login e assinatura da QStash
 bcrypt==4.2.0
 
 # ── Cliente HTTP (Gemini) e testes ─────────────────────────────────────────
@@ -43,7 +44,6 @@ vercel-blob==0.6.2            # Vercel Blob privado (>=0.5.0 pra access="private
 
 # ── Ouvir: gravação em segundo plano no servidor ───────────────────────────
 qstash==3.5.0                 # fila (Upstash QStash) que chama o servidor passo a passo
-pyjwt==2.15.1                 # verificar a assinatura da QStash (dependência do qstash, fixada)
 
 # ── Vocabulário de inglês ──────────────────────────────────────────────────
 fsrs==6.3.4                   # regra de memorização FSRS (a mesma do Anki), só pra decks de vocabulário
