@@ -23,6 +23,7 @@ from app.models.card import calcular_content_hash
 from app.models.review_history import ReviewHistory
 from app.routers.decks import _validar_pasta
 from app.routers.study import _agora_utc, _data_no_fuso
+from app.schemas.card import CardOut
 from app.schemas.deck import DeckOut
 from app.services import dicionario, ligaduras
 from app.services.ai import IAError
@@ -31,7 +32,7 @@ from app.services.vocabulario import (
     aprendida, arrumar_texto_do_pdf, conferir_escrita, contar_palavras, em_aprendizado,
     explicar_palavra_tocada, lacuna,
     gerar_vocabulario, juntar_hifen_pela_pagina,
-    forma_plausivel, limpar_palavras, paragrafo_com,
+    forma_plausivel, limpar_palavras, ocorrencias, paragrafo_com,
     pct_conhecido, prever,
 )
 
@@ -347,6 +348,141 @@ def _desde(iso: str | None) -> datetime | None:
     return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
 
 
+def _linhas(deck_id: int, user_id: int, db: Session):
+    return (
+        db.query(Card, Review)
+        .outerjoin(Review, (Review.card_id == Card.id) & (Review.user_id == user_id))
+        .filter(Card.deck_id == deck_id)
+        .order_by(Card.id)
+        .all()
+    )
+
+
+def _texto_da_pagina(deck: Deck) -> str | None:
+    return None if deck.pagina_palavras is None else arrumar_texto_do_pdf(deck.pagina_texto)
+
+
+class FrasePronta(BaseModel):
+    en: str
+    pt: str
+    do_livro: bool
+    # Dá pra tirar a palavra e fazer o buraco (cards de escrever e ouvir).
+    lacuna: bool
+
+
+def _frases_prontas(card: Card, pagina: str | None) -> list[FrasePronta]:
+    vocab = card.vocab or {}
+    palavra = vocab.get("palavra") or card.front
+    do_livro = (vocab.get("trecho") or {}).get("en")
+    prontas = []
+    for f in vocab.get("frases") or [{"en": card.front, "pt": card.back}]:
+        cru = f.get("en") or ""
+        # Card salvo com o sinal quebrado do PDF na frase do livro.
+        en = ligaduras.abrir(cru)
+        if pagina is not None and "-" in en:
+            en = juntar_hifen_pela_pagina(en, pagina)
+        prontas.append(FrasePronta(
+            en=en, pt=f.get("pt") or "",
+            do_livro=bool(do_livro) and cru == do_livro,
+            lacuna=lacuna(cru, palavra) is not None,
+        ))
+    return prontas
+
+
+class PalavraDaSessao(BaseModel):
+    # O card como a lista do deck mostra: o app guarda os dois juntos.
+    card: CardOut
+    palavra: str
+    traducao: str
+    fala: str
+    classe: str
+    frases: list[FrasePronta]
+    alerta: str | None
+    combina: list[str]
+    escolhida: bool
+    estudada: bool
+    fsrs: dict | None
+    vence: datetime | None   # UTC sem fuso, como no banco
+    vezes: int               # quantas vezes já foi respondida
+    formas: list[str]
+    # Quantas palavras da página cada forma cobre (só deck de página).
+    na_pagina: dict[str, int]
+
+
+class PaginaDaSessao(BaseModel):
+    livro: str | None
+    texto: str
+    total: int
+
+
+class Sessao(BaseModel):
+    titulo: str
+    novas_por_dia: int
+    palavras: list[PalavraDaSessao]
+    pagina: PaginaDaSessao | None
+
+
+@router.get("/decks/{deck_id}/sessao", response_model=Sessao)
+def sessao(
+    deck_id: int,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+    tz: ZoneInfo = Depends(get_user_timezone),
+):
+    """Tudo que o app precisa pra escolher as palavras e agendar sozinho, sem
+    perguntar a cada resposta (e sem internet).
+
+    O app repete lá a escolha de `proximo` e o FSRS (src/ingles.js e
+    src/fsrs.js). Mudou aqui, muda lá: tests/test_vocabulario_sessao.py
+    guarda o gabarito que os testes do app conferem.
+    """
+    deck = _deck_vocab(deck_id, user_id, db)
+    pagina = _texto_da_pagina(deck)
+    vezes = dict(
+        db.query(ReviewHistory.card_id, func.count(ReviewHistory.id))
+        .join(Card, Card.id == ReviewHistory.card_id)
+        .filter(ReviewHistory.user_id == user_id, Card.deck_id == deck_id)
+        .group_by(ReviewHistory.card_id)
+        .all()
+    )
+    palavras = []
+    for card, review in _linhas(deck_id, user_id, db):
+        vocab = card.vocab or {}
+        formas = _formas(card)
+        palavras.append(PalavraDaSessao(
+            card=CardOut(
+                id=card.id, front=card.front, back=card.back, deck_id=card.deck_id,
+                source=card.source, created_at=card.created_at,
+                options=card.options, explanation=card.explanation,
+                repetitions=review.repetitions if review else 0,
+                vence_em=_data_no_fuso(review.due_date, tz) if review else None,
+            ),
+            palavra=vocab.get("palavra") or card.front,
+            traducao=vocab.get("traducao") or card.back,
+            fala=vocab.get("fala") or "",
+            classe=vocab.get("classe") or "",
+            frases=_frases_prontas(card, pagina),
+            alerta=vocab.get("alerta"),
+            combina=vocab.get("combina") or [],
+            escolhida=bool(vocab.get("escolhida")),
+            estudada=review is not None,
+            fsrs=review.fsrs if review else None,
+            vence=review.due_date if review else None,
+            vezes=vezes.get(card.id, 0),
+            formas=formas,
+            na_pagina={} if pagina is None else {f: ocorrencias(pagina, [f]) for f in formas},
+        ))
+    return Sessao(
+        titulo=deck.title,
+        novas_por_dia=deck.novas_por_dia,
+        palavras=palavras,
+        pagina=None if pagina is None else PaginaDaSessao(
+            livro=deck.folder.name if deck.folder else None, texto=pagina,
+            total=deck.pagina_palavras or contar_palavras(pagina),
+        ),
+    )
+
+
 @router.get("/decks/{deck_id}/proximo", response_model=Proximo)
 def proximo(
     deck_id: int,
@@ -362,13 +498,7 @@ def proximo(
     inicio_local = datetime(hoje.year, hoje.month, hoje.day, tzinfo=tz)
     inicio_do_dia = inicio_local.astimezone(timezone.utc).replace(tzinfo=None)
 
-    linhas = (
-        db.query(Card, Review)
-        .outerjoin(Review, (Review.card_id == Card.id) & (Review.user_id == user_id))
-        .filter(Card.deck_id == deck_id)
-        .order_by(Card.id)
-        .all()
-    )
+    linhas = _linhas(deck_id, user_id, db)
 
     # "escolhida" = tocada e adicionada pela pessoa. Passa na frente e não
     # gasta o limite de novas do dia, que é o ritmo das palavras do deck.
@@ -418,7 +548,7 @@ def proximo(
 
     card, review = escolhido
     vocab = card.vocab or {}
-    frases = vocab.get("frases") or [{"en": card.front, "pt": card.back}]
+    frases = _frases_prontas(card, _texto_da_pagina(deck))
     # Frase diferente a cada revisão: gira pelas frases conforme o número
     # de vezes que a palavra já foi respondida.
     vezes = (
@@ -439,14 +569,9 @@ def proximo(
         inicio = vezes // 4 + (produzir == "ouvir")
         for k in range(len(frases)):
             candidata = frases[(inicio + k) % len(frases)]
-            if lacuna(candidata.get("en", ""), palavra):
+            if candidata.lacuna:
                 frase, modo = candidata, produzir
                 break
-    do_livro = bool(vocab.get("trecho")) and frase.get("en") == vocab["trecho"].get("en")
-    # Card salvo com o sinal quebrado do PDF na frase do livro.
-    frase = {**frase, "en": ligaduras.abrir(frase["en"])}
-    if deck.pagina_palavras is not None:
-        frase = {**frase, "en": juntar_hifen_pela_pagina(frase["en"], arrumar_texto_do_pdf(deck.pagina_texto))}
 
     return Proximo(
         concluido=False,
@@ -456,11 +581,11 @@ def proximo(
             traducao=vocab.get("traducao") or card.back,
             fala=vocab.get("fala") or "",
             classe=vocab.get("classe") or "",
-            frase=Frase(**frase),
+            frase=Frase(en=frase.en, pt=frase.pt),
             alerta=vocab.get("alerta"),
             combina=vocab.get("combina") or [],
             nova=review is None,
-            do_livro=do_livro,
+            do_livro=frase.do_livro,
             modo=modo,
         ),
         previsao={str(k): v for k, v in prever(review.fsrs if review else None, agora).items()},
@@ -513,13 +638,7 @@ def leitura(
     deck = _deck_vocab(deck_id, user_id, db)
     if deck.pagina_palavras is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Este deck não tem página de livro")
-    linhas = (
-        db.query(Card, Review)
-        .outerjoin(Review, (Review.card_id == Card.id) & (Review.user_id == user_id))
-        .filter(Card.deck_id == deck_id)
-        .order_by(Card.id)
-        .all()
-    )
+    linhas = _linhas(deck_id, user_id, db)
     palavras = []
     for card, review in linhas:
         vocab = card.vocab or {}

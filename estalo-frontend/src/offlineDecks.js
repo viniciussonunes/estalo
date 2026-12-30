@@ -18,6 +18,7 @@
 // dependência nova; o projeto inteiro é sem bibliotecas de estado.
 import { api, token } from "./api.js";
 import { continuaValendo, sujar } from "./frescor.js";
+import { responderNaSessao } from "./ingles.js";
 
 const CHAVE_REGISTRO = "estalo_decks_offline";
 const CACHE_DADOS = "estalo-deck-dados";
@@ -88,7 +89,10 @@ export async function baixarDeck(deck) {
   // servir a própria cópia (ver _lerComCopia).
   // As duas leituras já guardam o que trazem (ver guardarCardsDoDeck).
   // stats é enfeite: se falhar, o deck ainda serve pra estudar.
-  const cards = await api.listarCards(deck.id, { exigirRede: true });
+  // A sessão de inglês já traz os cards junto.
+  const cards = deck.formato === "vocabulario"
+    ? (await api.sessaoIngles(deck.id, { exigirRede: true })).palavras.map(p => p.card)
+    : await api.listarCards(deck.id, { exigirRede: true });
   await api.statsEstudo(deck.id, { exigirRede: true }).catch(() => null);
   if (!(await lerCardsDoDeck(deck.id))) {
     // A pessoa mexeu em algo durante o download e a leitura foi recusada.
@@ -231,13 +235,14 @@ export function lerStatsDoDeck(deckId) {
   });
 }
 
-/** `inicio`: quando a leitura começou (ver frescor.js). */
-export function guardarCardsDoDeck(deckId, cards, inicio) {
+/** `inicio`: quando a leitura começou (ver frescor.js). `junto`: o que mais
+ *  entra na mesma gravação (a sessão de inglês). */
+export function guardarCardsDoDeck(deckId, cards, inicio, junto = {}) {
   const uid = token.usuarioId();
   if (!uid) return Promise.resolve();
   return _naVez(async () => {
     const antes = await _lerCopia(uid, deckId);
-    await _gravarCopia(uid, deckId, { stats: null, diaStats: null, ...antes, cards, buscadoEm: inicio });
+    await _gravarCopia(uid, deckId, { stats: null, diaStats: null, ...antes, cards, buscadoEm: inicio, ...junto });
     for (const c of cards) deckDoCard.set(`${uid}:${c.id}`, deckId);
 
     const reg = _lerRegistro();
@@ -256,6 +261,24 @@ export function guardarCardsDoDeck(deckId, cards, inicio) {
       try { await (await caches.open(CACHE_DADOS)).delete(_chaveCache(u, d)); } catch { /* fica pra próxima */ }
     }
     _gravarAbertos(abertos);
+  });
+}
+
+/** A sessão de inglês guardada: { dados, buscadoEm, fresca } ou null. */
+export function lerIngles(deckId) {
+  const uid = token.usuarioId();
+  if (!uid) return Promise.resolve(null);
+  return _naVez(async () => {
+    const guardada = (await _lerCopia(uid, deckId))?.ingles;
+    return guardada ? { ...guardada, fresca: _valeAinda(guardada, deckId) } : null;
+  });
+}
+
+/** Guarda a sessão e, com ela, os cards e os números do deck. */
+export function guardarIngles(deckId, dados, inicio) {
+  const cards = dados.palavras.map(p => p.card);
+  return guardarCardsDoDeck(deckId, cards, inicio, {
+    ingles: { dados, buscadoEm: inicio }, stats: statsDosCards(cards), diaStats: _hoje(),
   });
 }
 
@@ -296,7 +319,7 @@ export function esquecerAbertos() {
  * Com `quality` (na hora de responder) a data é estimada pela mesma regra do
  * servidor; com `resultado` (quando ele confirma), é a de verdade.
  */
-export function aplicarResposta(cardId, { quality, resultado }) {
+export function aplicarResposta(cardId, { quality, resultado, em = Date.now() }) {
   const uid = token.usuarioId();
   if (!uid) return Promise.resolve();
   return _naVez(async () => {
@@ -306,11 +329,19 @@ export function aplicarResposta(cardId, { quality, resultado }) {
     if (!card) { sujar("numeros"); return; } // deck não guardado: os números só o servidor sabe
 
     let muda;
+    let { ingles } = copia;
     if (resultado?.next_due) {
       const venc = new Date(/Z$|[+-]\d\d:\d\d$/.test(resultado.next_due) ? resultado.next_due : `${resultado.next_due}Z`);
       muda = { repetitions: resultado.repetitions, vence_em: _dia(venc) };
-    } else if (quality === undefined || _ehVocabulario(deckId)) {
-      return; // o inglês usa outra regra (FSRS): espera o servidor
+    } else if (quality === undefined) {
+      return;
+    } else if (_ehVocabulario(deckId) || ingles) {
+      // O inglês tem outra regra (FSRS). Sem a sessão guardada, só o servidor sabe.
+      if (!ingles) return;
+      ingles = { ...ingles, dados: responderNaSessao(ingles.dados, cardId, quality, em) };
+      const novo = ingles.dados.palavras.find(p => p.card.id === cardId)?.card;
+      if (!novo) return;
+      muda = { repetitions: novo.repetitions, vence_em: novo.vence_em };
     } else if (quality < 3) {
       muda = { repetitions: 0, vence_em: _hoje() }; // errou: volta hoje mesmo
     } else {
@@ -319,7 +350,7 @@ export function aplicarResposta(cardId, { quality, resultado }) {
     }
     const cards = copia.cards.map(c => (c.id === cardId ? { ...c, ...muda } : c));
     const stats = statsDosCards(cards);
-    await _gravarCopia(uid, deckId, { ...copia, cards, stats, diaStats: _hoje() });
+    await _gravarCopia(uid, deckId, { ...copia, cards, ingles, stats, diaStats: _hoje() });
     _trocarNoRetrato(deckId, stats);
   });
 }

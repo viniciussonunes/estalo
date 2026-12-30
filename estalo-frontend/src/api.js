@@ -437,7 +437,6 @@ export const api = {
   // Página de livro: a IA escolhe as palavras que faltam pra ler a página.
   analisarPagina: (texto) =>
     request("/vocabulario/pagina", { method: "POST", body: { texto } }),
-  leituraPagina: (deckId) => request(`/vocabulario/decks/${deckId}/leitura`),
   // Palavra da página que a IA deixou de fora e a pessoa tocou na leitura.
   // Vem do dicionário global quando já foi explicada antes (origem
   // "dicionario"); outroSentido pula o dicionário e pede à IA o sentido
@@ -449,15 +448,23 @@ export const api = {
     }),
   // Card de escrever: só quando a resposta não bate com a esperada (o app
   // confere igual/erro de digitação sozinho). Devolve {veredito, explicacao, aceita}.
-  conferirEscrita: (deckId, cardId, frase, resposta, modo = "escrever") =>
+  // Com prazo: sem a IA, a própria pessoa confere e a revisão segue.
+  conferirEscrita: (deckId, cardId, frase, resposta, modo = "escrever", prazoMs = 15000) =>
     request(`/vocabulario/decks/${deckId}/conferir`, {
       method: "POST",
       body: { card_id: cardId, frase_en: frase.en, frase_pt: frase.pt, resposta, modo },
+      prazoMs,
     }),
   // hoje = palavra tocada: passa na frente e não gasta o limite de novas do dia.
   adicionarPalavras: (deckId, itens, hoje = false) =>
     request(`/vocabulario/decks/${deckId}/palavras`, { method: "POST", body: { itens, hoje } }),
-  proximaPalavra: (deckId) => request(`/vocabulario/decks/${deckId}/proximo`),
+  // A sessão inteira: o app escolhe as palavras e agenda sozinho (ver
+  // inglesOffline.js, que é quem chama).
+  sessaoIngles: (deckId, opcoes) => _lerComCopia(`/vocabulario/decks/${deckId}/sessao`, {
+    validar: (dados) => { _exigirLista("as palavras do deck")(dados?.palavras); return dados; },
+    ler: async () => (await _offline()).lerIngles(deckId),
+    gravar: async (dados, inicio) => (await _offline()).guardarIngles(deckId, dados, inicio),
+  }, opcoes),
 
   renomearDeck: (id, title) =>
     request(`/decks/${id}`, { method: "PATCH", body: { title } }),

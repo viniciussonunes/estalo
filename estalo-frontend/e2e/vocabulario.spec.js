@@ -12,6 +12,7 @@
  * Não depende do backend: a API é simulada aqui.
  */
 import { test, expect } from "@playwright/test";
+import { respostaNoServidor, sessaoDeIngles } from "./sessao-ingles.js";
 
 const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes|vocabulario)(\/|$)/;
 const DECK = {
@@ -31,7 +32,6 @@ const PALAVRAS = [
     alerta: null, combina: [], nova: true,
   },
 ];
-const PREVISAO = { 1: 60, 2: 330, 3: 600, 4: 9 * 86400 };
 
 function tokenFalso() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -40,6 +40,7 @@ function tokenFalso() {
 
 async function abrir(page, { fila = [...PALAVRAS], gerar = null } = {}) {
   const ref = { respostas: [], gerarPedidos: [], criado: null };
+  let sessao = sessaoDeIngles(fila);
   await page.route("**/*", async (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname;
@@ -50,17 +51,13 @@ async function abrir(page, { fila = [...PALAVRAS], gerar = null } = {}) {
     if (p === "/decks") return json([DECK]);
     if (p === "/notificacoes") return json({ revisoes: { total: 0, criticos: 0 }, itens: [] });
     if (p === "/study/streak") return json({ current_streak: 0, longest_streak: 0 });
-    if (p === `/vocabulario/decks/${DECK.id}/proximo`) {
-      const contadores = { novas: fila.length, aprendendo: 0, revisar: 0 };
-      if (!fila.length) return json({ concluido: true, motivo: "sem_cards", contadores });
-      return json({ concluido: false, card: fila[0], previsao: PREVISAO, contadores });
-    }
+    if (p === `/vocabulario/decks/${DECK.id}/sessao`) return json(sessao);
     const resposta = p.match(/^\/study\/cards\/(\d+)\/answer$/);
     if (resposta) {
       ref.respostas.push({ card: Number(resposta[1]), ...req.postDataJSON() });
-      fila.shift();
-      return json({ card_id: Number(resposta[1]), interval: 0, ease_factor: 2.5, repetitions: 0,
-        next_due: "2026-12-16T15:10:00", status: "novo", difficulty_usada: 3 });
+      const r = respostaNoServidor(sessao, Number(resposta[1]), req.postDataJSON());
+      sessao = r.depois;
+      return json(r.corpo);
     }
     if (p === "/vocabulario/gerar") {
       ref.gerarPedidos.push(req.postDataJSON());
@@ -117,11 +114,11 @@ test("espaço mostra a resposta com os tempos de cada botão, e a tecla 3 respon
   await expect(botoes.nth(0)).toContainText("Errei");
   await expect(botoes.nth(1)).toContainText("6 min");
   await expect(botoes.nth(2)).toContainText("10 min");
-  await expect(botoes.nth(3)).toContainText("9 dias");
+  await expect(botoes.nth(3)).toContainText("8 dias");
 
   await page.keyboard.press("3");
   await expect(page.locator(".vc-palavra")).toHaveText("deadline");
-  expect(ref.respostas).toHaveLength(1);
+  await expect.poll(() => ref.respostas).toHaveLength(1);
   expect(ref.respostas[0]).toMatchObject({ card: 1, quality: 4 });
   // Card novo começa virado pra baixo de novo.
   await expect(page.locator(".vc-traducao")).toHaveCount(0);
@@ -135,8 +132,13 @@ test("cada botão manda a nota certa e o fim do dia oferece adicionar palavras",
   await expect(page.locator(".vc-palavra")).toHaveText("deadline");
   await page.getByRole("button", { name: "Mostrar resposta" }).click();
   await page.locator(".nota-facil").click();
+  // A que errou volta na mesma sessão, até ser aprendida.
+  await expect(page.locator(".vc-palavra")).toHaveText("pretend");
+  await expect(page.getByText("1 aprendendo")).toBeVisible();
+  await page.getByRole("button", { name: "Mostrar resposta" }).click();
+  await page.locator(".nota-facil").click();
   await expect(page.getByText("Palavras de hoje feitas!")).toBeVisible();
-  expect(ref.respostas.map((r) => r.quality)).toEqual([1, 5]);
+  await expect.poll(() => ref.respostas.map((r) => r.quality)).toEqual([1, 5, 5]);
 
   await page.getByRole("button", { name: "+ Adicionar palavras" }).click();
   await expect(page).toHaveURL(/\/vocabulario\/novo$/);

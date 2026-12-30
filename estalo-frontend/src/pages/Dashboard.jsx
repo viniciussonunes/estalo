@@ -1118,9 +1118,8 @@ function AcoesDeck({
   // lugar certo -- some só a possibilidade de estudá-lo. Escondê-lo faria
   // a tela mentir sobre o que existe na conta; deixá-lo clicável faria a
   // pessoa entrar num beco sem saída.
-  // Deck aberto há pouco também está guardado no aparelho. Inglês ainda
-  // depende do servidor pra escolher cada palavra.
-  const estudoIndisponivel = !online && (!disponivel || deck.formato === "vocabulario");
+  // Deck aberto há pouco também está guardado no aparelho.
+  const estudoIndisponivel = !online && !disponivel;
 
   return (
     <div className={`lista-acoes${maisAberto ? " lista-acoes-expandida" : ""}`}>

@@ -13,6 +13,7 @@
  * Não depende do backend: a API é simulada aqui.
  */
 import { test, expect } from "@playwright/test";
+import { palavraDaSessao, respostaNoServidor, sessaoDeIngles } from "./sessao-ingles.js";
 
 const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes|vocabulario)(\/|$)/;
 const DECK = {
@@ -44,12 +45,17 @@ function tokenFalso() {
   return `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: "1", exp: 9999999999 })}.assinatura-de-teste`;
 }
 
-async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false, leituraMs = 0, respostaExplicar = null, palavrasMs = 0 } = {}) {
+async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoAprendido = false, sessaoMs = 0, respostaExplicar = null, palavrasMs = 0 } = {}) {
   const ref = { analisar: [], criado: null, respostas: [], explicar: [], adicionadas: [] };
-  const cartas = fila ?? [{
-    card_id: 1, palavra: "stale", traducao: "desatualizado", fala: "STÉIL", classe: "adjetivo",
-    frase: ITENS[2].trecho, alerta: null, combina: [], nova: true, do_livro: true,
-  }];
+  // 100 palavras na página; "stale" cobre 4, cada palavra adicionada, 3.
+  let sessao = sessaoDeIngles(fila ?? [
+    { card_id: 2, ...ITENS[0], frases: undefined, frase: ITENS[0].trecho, formas: ["hits a wall"], aprendida: true },
+    { card_id: 3, ...ITENS[1], frases: undefined, frase: ITENS[1].trecho, formas: ["bottleneck"], aprendida: true },
+    { card_id: 1, ...ITENS[2], frases: undefined, frase: ITENS[2].trecho, formas: ["stale"], do_livro: true,
+      ...(tudoAprendido ? { aprendida: true } : { aprendendo: true }) },
+  ].map((c) => ({ ...c, na_pagina: { [c.formas[0]]: 4 } })), {
+    titulo: DECK.title, pagina: { livro: "Caching na prática", texto: PAGINA, total: 100 },
+  });
   await page.route("**/*", async (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname;
@@ -69,16 +75,16 @@ async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoA
       ref.criado = req.postDataJSON();
       return json({ ...DECK, id: 91, title: ref.criado.titulo }, 201);
     }
-    if (p === `/vocabulario/decks/${DECK.id}/proximo`) {
-      const contadores = { novas: cartas.length, aprendendo: 0, revisar: 0 };
-      const pagina = { livro: "Caching na prática", conhece_pct: cartas.length ? 88 : 96 };
-      if (!cartas.length) return json({ concluido: true, motivo: "sem_cards", contadores, pagina });
-      return json({ concluido: false, card: cartas[0], previsao: { 1: 60, 2: 360, 3: 600, 4: 777600 }, contadores, pagina });
+    if (p === `/vocabulario/decks/${DECK.id}/sessao`) {
+      if (sessaoMs) await new Promise((r) => setTimeout(r, sessaoMs));
+      return json(sessao);
     }
-    if (p.match(/^\/study\/cards\/\d+\/answer$/)) {
+    const resposta = p.match(/^\/study\/cards\/(\d+)\/answer$/);
+    if (resposta) {
       ref.respostas.push(req.postDataJSON());
-      cartas.shift();
-      return json({ card_id: 1, interval: 0, ease_factor: 2.5, repetitions: 0, next_due: "2026-12-16T15:10:00", status: "novo" });
+      const r = respostaNoServidor(sessao, Number(resposta[1]), req.postDataJSON());
+      sessao = r.depois;
+      return json(r.corpo);
     }
     if (p === `/vocabulario/decks/${DECK.id}/explicar`) {
       ref.explicar.push(req.postDataJSON());
@@ -90,21 +96,11 @@ async function abrir(page, { analise = "ok", fila = null, explicar = "ok", tudoA
       if (palavrasMs) await new Promise((r) => setTimeout(r, palavrasMs));
       ref.adicionadas.push(...req.postDataJSON().itens);
       ref.hoje = req.postDataJSON().hoje;
+      sessao = { ...sessao, palavras: [...sessao.palavras, ...req.postDataJSON().itens.map((i, n) => palavraDaSessao({
+        ...i, card_id: 100 + sessao.palavras.length + n, frases: undefined, frase: i.frases[0], formas: i.na_pagina,
+        na_pagina: { [i.na_pagina[0]]: 3 }, nova: true, escolhida: true,
+      }))] };
       return json({ adicionadas: 1, repetidas: 0 });
-    }
-    if (p === `/vocabulario/decks/${DECK.id}/leitura`) {
-      if (leituraMs) await new Promise((r) => setTimeout(r, leituraMs));
-      const palavras = [
-        { palavra: "hit a wall", traducao: "chegar a um limite", fala: "HIT a UÓL", formas: ["hits a wall"], estado: "aprendida" },
-        { palavra: "bottleneck", traducao: "gargalo", fala: "BÓ·tol·nek", formas: ["bottleneck"], estado: "aprendida" },
-        { palavra: "stale", traducao: "desatualizado", fala: "STÉIL", formas: ["stale"], estado: tudoAprendido ? "aprendida" : "aprendendo" },
-        ...ref.adicionadas.map((i) => ({ palavra: i.palavra, traducao: i.traducao, fala: i.fala, formas: i.na_pagina, estado: "nova" })),
-      ];
-      return json({
-        titulo: DECK.title, livro: "Caching na prática", texto: PAGINA,
-        conhece_pct: tudoAprendido ? 100 : 96 - 3 * ref.adicionadas.length,
-        aprendidas: palavras.filter((x) => x.estado === "aprendida").length, palavras,
-      });
     }
     return json({});
   });
@@ -193,7 +189,7 @@ test("deck de página: a revisão mostra a origem e o fim convida a ler", async 
   await page.keyboard.press("Space");
   await page.keyboard.press("4");
   await expect(page.getByText("Palavras de hoje feitas!")).toBeVisible();
-  await expect(page.getByText(/Você já conhece 96% desta página/)).toBeVisible();
+  await expect(page.getByText(/Você já conhece 100% desta página/)).toBeVisible();
   await page.getByRole("button", { name: "📖 Ler a página" }).click();
   await expect(page).toHaveURL(/\/deck\/77\/ler$/);
 });
@@ -378,6 +374,12 @@ test("revisão: tocar numa palavra da frase abre o balão em cima dela e adicion
   await page.locator(".vc-frase .vc-pg-livre", { hasText: /^first$/ }).click();
   await expect(page.getByRole("dialog", { name: "pitfall" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Fácil/ })).toBeInViewport();
+
+  // A palavra adicionada é mesmo a próxima, e a respondida não volta.
+  await page.locator(".vc-palavra").click();
+  await page.getByRole("button", { name: /Fácil/ }).click();
+  await expect(page.locator(".vc-palavra")).toHaveText("pitfall");
+  await expect(page.getByText("1 nova")).toBeVisible();
 });
 
 test("revisão: IA fora do ar no toque avisa no balão e não trava o card", async ({ page }) => {
@@ -497,7 +499,7 @@ test("tocar numa palavra fala ela em voz alta, na revisão e na página", async 
 
 test("rede lenta não impede tocar numa palavra: só a queda de verdade", async ({ page }) => {
   // A página demora 3,2s: passa do limite e o app entra em "conexão lenta".
-  const ref = await abrir(page, { leituraMs: 3200 });
+  const ref = await abrir(page, { sessaoMs: 3200 });
   await abrirDeck(page);
   await page.getByRole("button", { name: "📖 Ler a página" }).click();
   await expect(page.getByText("Conexão lenta")).toBeVisible({ timeout: 8000 });

@@ -17,6 +17,7 @@
  * Não depende do backend: a API é simulada aqui.
  */
 import { test, expect } from "@playwright/test";
+import { respostaNoServidor, sessaoDeIngles } from "./sessao-ingles.js";
 
 const CAMINHOS_API = /^\/(auth|folders|decks|cards|study|notificacoes|vocabulario)(\/|$)/;
 const DECK = {
@@ -38,7 +39,6 @@ const EVENTUALLY = {
   frase: { en: "The job will **eventually** finish.", pt: "O processo vai acabar terminando." },
   alerta: null, combina: [], nova: false, modo: "escrever",
 };
-const PREVISAO = { 1: 600, 2: 2 * 86400, 3: 9 * 86400, 4: 20 * 86400 };
 
 function tokenFalso() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -47,6 +47,7 @@ function tokenFalso() {
 
 async function abrir(page, { fila, conferir = null } = {}) {
   const ref = { respostas: [], conferidos: [] };
+  let sessao = sessaoDeIngles(fila);
   await page.route("**/*", async (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname;
@@ -57,11 +58,7 @@ async function abrir(page, { fila, conferir = null } = {}) {
     if (p === "/decks") return json([DECK]);
     if (p === "/notificacoes") return json({ revisoes: { total: 0, criticos: 0 }, itens: [] });
     if (p === "/study/streak") return json({ current_streak: 0, longest_streak: 0 });
-    if (p === `/vocabulario/decks/${DECK.id}/proximo`) {
-      const contadores = { novas: 0, aprendendo: 0, revisar: fila.length };
-      if (!fila.length) return json({ concluido: true, motivo: "sem_cards", contadores });
-      return json({ concluido: false, card: fila[0], previsao: PREVISAO, contadores });
-    }
+    if (p === `/vocabulario/decks/${DECK.id}/sessao`) return json(sessao);
     if (p === `/vocabulario/decks/${DECK.id}/conferir`) {
       ref.conferidos.push(req.postDataJSON());
       if (conferir === "erro") return json({ detail: "A IA está indisponível agora." }, 503);
@@ -70,9 +67,9 @@ async function abrir(page, { fila, conferir = null } = {}) {
     const resposta = p.match(/^\/study\/cards\/(\d+)\/answer$/);
     if (resposta) {
       ref.respostas.push({ card: Number(resposta[1]), ...req.postDataJSON() });
-      fila.shift();
-      return json({ card_id: Number(resposta[1]), interval: 2, ease_factor: 2.5, repetitions: 1,
-        next_due: "2026-12-21T15:00:00", status: "validando", difficulty_usada: 3 });
+      const r = respostaNoServidor(sessao, Number(resposta[1]), req.postDataJSON());
+      sessao = r.depois;
+      return json(r.corpo);
     }
     return json({});
   });
@@ -119,7 +116,7 @@ test("resposta igual: certo na hora, sem IA, Bom sugerido e o Enter usa ele", as
   await page.keyboard.press("Enter");
   await expect(page.locator(".vc-esc-en")).toContainText("The job will");
   expect(ref.conferidos).toHaveLength(0);
-  expect(ref.respostas).toEqual([expect.objectContaining({ card: 1, quality: 4 })]);
+  await expect.poll(() => ref.respostas).toEqual([expect.objectContaining({ card: 1, quality: 4 })]);
   await expect(campo(page)).toHaveValue("");
 });
 
@@ -259,7 +256,7 @@ test("errou: só segue depois de escrever a palavra certa na lacuna", async ({ p
   await expect(sugerida(page)).toContainText("Errei");
   await page.keyboard.press("Enter");
   await expect(page.locator(".vc-esc-pt mark")).toHaveText("Na verdade");
-  expect(ref.respostas).toEqual([expect.objectContaining({ card: 2, quality: 1 })]);
+  await expect.poll(() => ref.respostas).toEqual([expect.objectContaining({ card: 2, quality: 1 })]);
 
   // O card seguinte começa do zero.
   await page.getByRole("button", { name: "Não sei" }).click();

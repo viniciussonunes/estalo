@@ -1,8 +1,9 @@
 /** Servidor simulado COM ESTADO, para os testes de cópia local e de estudo sem internet. */
 import { expect } from "@playwright/test";
 import { tokenFalso } from "./auditoria-layout.js";
+import { respostaNoServidor } from "./sessao-ingles.js";
 
-const API = /^\/(auth|folders|decks|cards|study|notificacoes)(\/|$)/;
+const API = /^\/(auth|folders|decks|cards|study|notificacoes|vocabulario)(\/|$)/;
 export const dia = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 export const card = (id, extra = {}) => ({ id, front: `Pergunta ${id}`, back: `CERTA ${id}`, source: "ai", repetitions: 1, vence_em: dia(-1),
   options: ["errada A", "errada B", "errada C"], explanation: "Porque sim.", ...extra });
@@ -16,13 +17,17 @@ function numeros(cards) {
   return { ...s, due_now: s.criticos + s.hoje, new_cards: s.novos, validating: s.validando, dominated: s.dominados };
 }
 
-/** modo: 0 = na hora; N = N ms por chamada; "mudo" = nunca responde; "fora". */
-export async function servidor(page) {
+/** modo: 0 = na hora; N = N ms por chamada; "mudo" = nunca responde; "fora".
+ *  `preparar(m)` muda a conta antes de o app abrir. m.ingles[deckId] = sessão
+ *  de inglês (ver sessao-ingles.js); os cards do deck saem dela. */
+export async function servidor(page, preparar) {
   const m = { modo: 0, pedidos: [], respostas: [],
     pastas: [{ id: 2, name: "MD-102", parent_id: null, depth: 1, color: null, children: [] }],
     decks: [{ id: 10, title: "Intune", description: null, folder_id: 2, created_at: "2026-01-01T00:00:00", total_cards: 2, memorization_pct: 0 },
       { id: 11, title: "Autopilot", description: null, folder_id: 2, created_at: "2026-01-02T00:00:00", total_cards: 1, memorization_pct: 0 }],
-    cards: { 10: [card(100), card(101)], 11: [card(110)] } };
+    cards: { 10: [card(100), card(101)], 11: [card(110)] }, ingles: {}, corpos: [] };
+  const cardsDe = (id) => m.ingles[id]?.palavras.map(p => p.card) ?? m.cards[id];
+  preparar?.(m);
   await page.route("**/*", async (route) => {
     const req = route.request();
     const p = new URL(req.url()).pathname, met = req.method();
@@ -35,7 +40,7 @@ export async function servidor(page) {
     if (p === "/auth/me") corpo = { id: 1, email: "estudante@estalo.dev" };
     else if (p === "/folders") corpo = m.pastas;
     else if (p === "/decks") corpo = m.decks;
-    else if (p === "/study/decks/stats") corpo = Object.fromEntries(m.decks.map(d => [d.id, numeros(m.cards[d.id])]));
+    else if (p === "/study/decks/stats") corpo = Object.fromEntries(m.decks.map(d => [d.id, numeros(cardsDe(d.id))]));
     else if (p === "/study/global-reviews") {
       corpo = m.decks.filter(d => d.formato !== "vocabulario").sort((a, b) => a.title.localeCompare(b.title))
         .flatMap(d => m.cards[d.id].filter(c => c.vence_em && c.vence_em <= dia(0))
@@ -43,8 +48,9 @@ export async function servidor(page) {
     }
     else if (p === "/study/streak") corpo = { current_streak: 0, longest_streak: 0 };
     else if (p === "/notificacoes") corpo = { revisoes: { total: 0, criticos: 0 }, itens: [] };
-    else if ((x = p.match(/^\/study\/decks\/(\d+)\/stats$/))) corpo = numeros(m.cards[x[1]]);
-    else if ((x = p.match(/^\/decks\/(\d+)\/cards$/)) && met === "GET") corpo = m.cards[x[1]];
+    else if ((x = p.match(/^\/study\/decks\/(\d+)\/stats$/))) corpo = numeros(cardsDe(x[1]));
+    else if ((x = p.match(/^\/decks\/(\d+)\/cards$/)) && met === "GET") corpo = cardsDe(x[1]);
+    else if ((x = p.match(/^\/vocabulario\/decks\/(\d+)\/sessao$/))) corpo = m.ingles[x[1]];
     else if ((x = p.match(/^\/decks\/(\d+)$/)) && met === "PATCH") {
       m.decks = m.decks.map(d => (d.id === Number(x[1]) ? { ...d, ...req.postDataJSON() } : d));
       corpo = m.decks.find(d => d.id === Number(x[1]));
@@ -54,8 +60,15 @@ export async function servidor(page) {
     } else if ((x = p.match(/^\/study\/cards\/(\d+)\/answer$/))) {
       const id = Number(x[1]);
       m.respostas.push(id);
+      m.corpos.push({ card: id, ...req.postDataJSON() });
+      const deIngles = Object.keys(m.ingles).find(d => m.ingles[d].palavras.some(w => w.card.id === id));
       for (const d in m.cards) m.cards[d] = m.cards[d].map(c => (c.id === id ? { ...c, repetitions: 2, vence_em: dia(6) } : c));
       corpo = { card_id: id, interval: 6, ease_factor: 2.5, repetitions: 2, next_due: `${dia(6)}T15:00:00`, status: "dominado", difficulty_usada: 4 };
+      if (deIngles) {
+        const r = respostaNoServidor(m.ingles[deIngles], id, req.postDataJSON());
+        m.ingles[deIngles] = r.depois;
+        corpo = r.corpo;
+      }
     }
     const texto = JSON.stringify(corpo);
     if (m.modo > 0) await new Promise(r => setTimeout(r, m.modo));

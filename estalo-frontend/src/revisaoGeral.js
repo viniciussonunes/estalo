@@ -6,7 +6,7 @@
 // atraso. Se mudar lá, muda aqui.
 import { api, NetworkException } from "./api.js";
 import { estaOnline } from "./conexao.js";
-import { lerCardsDoDeck, lerRetrato, statsDosCards } from "./offlineDecks.js";
+import { lerCardsDoDeck, lerIngles, lerRetrato, statsDosCards } from "./offlineDecks.js";
 import { contar, sincronizar } from "./outbox.js";
 
 const RECENTE_MS = 10 * 60 * 1000;
@@ -16,6 +16,7 @@ const REFRESCAR_MS = 24 * 60 * 60 * 1000;
 // Menor que MAX_ABERTOS: guardar a revisão não pode expulsar os decks que a
 // pessoa abriu.
 const MAX_GUARDADOS = 40;
+const MAX_INGLES = 10;
 
 function hojeLocal() {
   const d = new Date();
@@ -152,6 +153,20 @@ async function _guardar(aoGuardar) {
       .filter(d => d.formato !== "vocabulario" && jaEstudado(numeros.dados[d.id]))
       .sort((a, b) => pendentes(numeros.dados[b.id]) - pendentes(numeros.dados[a.id]))
       .slice(0, MAX_GUARDADOS);
+    // Inglês primeiro: são poucos decks e a sessão guardada é o que faz a
+    // revisão abrir sem internet. Os ainda não começados também entram.
+    const ingles = (lerRetrato("decks")?.dados ?? [])
+      .filter(d => d.formato === "vocabulario" && d.total_cards !== 0)
+      .sort((a, b) => pendentes(numeros.dados[b.id]) - pendentes(numeros.dados[a.id]))
+      .slice(0, MAX_INGLES);
+    for (const deck of ingles) {
+      const [sessao, copia] = [await lerIngles(deck.id), await lerCardsDoDeck(deck.id)];
+      if (sessao?.fresca && emDia(copia, numeros.dados[deck.id], numeros.buscadoEm)
+        && Date.now() - sessao.buscadoEm < REFRESCAR_MS) continue;
+      if (!estaOnline() || contar() > 0) return;
+      await api.sessaoIngles(deck.id, { exigirRede: true, segundoPlano: true });
+      guardou = true;
+    }
     for (const deck of decks) {
       const copia = await lerCardsDoDeck(deck.id);
       if (emDia(copia, numeros.dados[deck.id], numeros.buscadoEm)

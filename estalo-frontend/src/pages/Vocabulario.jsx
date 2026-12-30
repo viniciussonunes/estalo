@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, token } from "../api.js";
+import { abrirIngles, abrirLeitura, seguinteIngles } from "../inglesOffline.js";
 import { enfileirar, sincronizar } from "../outbox.js";
 import useOnline, { useConexao } from "../hooks/useOnline.js";
 import ToggleTema from "../components/ToggleTema.jsx";
 
-// Vocabulário de inglês: a IA completa a palavra, o servidor decide a
-// ordem e os tempos (FSRS, ver routers/vocabulario.py no backend).
+// Vocabulário de inglês: a IA completa a palavra; a ordem e os tempos (FSRS)
+// são decididos no aparelho, com a mesma regra do servidor (ver ingles.js).
 
 const BOTOES = [
   { tecla: 1, classe: "errei", rotulo: "Errei" },
@@ -462,11 +463,11 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
   const frenteRef = useRef(null);
   const fecharBalao = useCallback(() => setTocada(null), []);
 
-  const carregar = useCallback(async () => {
+  const carregar = useCallback(async ({ seguinte = false } = {}) => {
     setCarregando(true);
     setErro("");
     try {
-      setDados(await api.proximaPalavra(deck.id));
+      setDados(seguinte ? await seguinteIngles(deck.id) : await abrirIngles(deck.id, () => refChegou.current()));
       setVirado(false);
       setExplicacao("");
       setTocada(null);
@@ -479,6 +480,11 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
       setCarregando(false);
     }
   }, [deck.id]);
+
+  // Chegou coisa nova do servidor (estudo ou palavra de outro aparelho). Com
+  // um card na tela, ela entra no próximo; com a sessão no fim, agora.
+  const refChegou = useRef(() => {});
+  refChegou.current = () => { if (dados?.concluido) carregar({ seguinte: true }); };
 
   useEffect(() => { carregar(); }, [carregar]);
 
@@ -518,7 +524,8 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
     const cardId = card.card_id;
     setEscrita((x) => ({ ...x, fase: "conferindo" }));
     try {
-      const r = await api.conferirEscrita(deck.id, cardId, card.frase, resposta, ouvindo ? "ouvir" : "escrever");
+      const r = await api.conferirEscrita(deck.id, cardId, card.frase, resposta, ouvindo ? "ouvir" : "escrever",
+        conexao === "lenta" ? 6000 : undefined);
       mostrarResultado({ ...r, resposta, ia: true });
     } catch (err) {
       mostrarResultado({ veredito: "semia", resposta, erro: err.message });
@@ -541,11 +548,12 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
     setEnviando(true);
     setErro("");
     // Fila primeiro (ver outbox.js): a resposta fica guardada no aparelho
-    // antes de qualquer envio, e sobe sozinha se a internet cair agora.
+    // antes de qualquer envio, e sobe sozinha se a internet cair agora. A
+    // próxima palavra sai do aparelho: ninguém espera o envio.
     enfileirar({ cardId: card.card_id, quality: NOTA_DO_BOTAO[tecla] });
+    sincronizar();
     try {
-      await sincronizar();
-      await carregar();
+      await carregar({ seguinte: true });
     } catch (err) {
       setErro(err.message);
     } finally {
@@ -662,7 +670,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
           {erro ? (
             <div className="estudo-concluido">
               <p className="erro">{erro}</p>
-              <button className="botao-principal estudo-concluido-botao" onClick={carregar} disabled={!online}>
+              <button className="botao-principal estudo-concluido-botao" onClick={() => carregar()}>
                 Tentar de novo
               </button>
             </div>
@@ -680,7 +688,7 @@ export function RevisaoVocabulario({ deck, aoVoltar, aoAdicionarPalavras, aoLerP
                     : "Amanhã tem mais. Quer aprender outras? Adicione palavras ao deck."}
               </p>
               {aguardando ? (
-                <button className="botao-principal estudo-concluido-botao" onClick={carregar}>Ver de novo</button>
+                <button className="botao-principal estudo-concluido-botao" onClick={() => carregar()}>Ver de novo</button>
               ) : dados?.pagina ? (
                 <button className="botao-principal estudo-concluido-botao" onClick={aoLerPagina}>📖 Ler a página</button>
               ) : (
@@ -1502,7 +1510,7 @@ export function LerPagina({ deck, aoVoltar }) {
   const carregar = useCallback(async () => {
     setErro("");
     try {
-      setDados(await api.leituraPagina(deck.id));
+      setDados(await abrirLeitura(deck.id, setDados));
     } catch (err) {
       setErro(err.message);
     }

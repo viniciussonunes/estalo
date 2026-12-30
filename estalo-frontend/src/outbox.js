@@ -84,7 +84,7 @@ export function enfileirar({ cardId, quality, ignorarElegibilidade = false }) {
     respondidoEm: new Date().toISOString(),
   };
   marcarMudanca();
-  aplicarResposta(cardId, { quality }); // a cópia do deck já conta esta resposta
+  aplicarResposta(cardId, { quality, em: Date.parse(entrada.respondidoEm) }); // a cópia do deck já conta esta resposta
   if (_gravar([..._ler(), entrada])) return true;
   filaMemoria.push(entrada);
   return false;
