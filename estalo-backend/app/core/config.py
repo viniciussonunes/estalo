@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # número de pessoas crescer. 0 desliga o teto.
     TETO_DIARIO_TOKENS: int = 1_000_000
 
+    # Preparar o começo da voz do tutor assim que o texto aparece, antes de a
+    # pessoa tocar em ouvir. Tira a espera, mas paga também a voz de quem não
+    # ouve. False = a voz só é gerada no toque.
+    TUTOR_VOZ_ANTECIPADA: bool = True
+
     # Dólar fixo usado só pra mostrar o gasto de IA em reais no painel.
     DOLAR_EM_REAIS: float = 5.50
 

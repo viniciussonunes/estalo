@@ -1192,7 +1192,7 @@ export default function Aprender({ deck: deckProp, aoVoltar, modoGlobal = false,
             {tutorCarregando && <p className="tutor-status">Pensando na melhor forma de explicar…</p>}
             {tutorErro && !tutorCarregando && <p className="tutor-status tutor-status-erro">{tutorErro}</p>}
             {tutorTexto && !tutorCarregando && !tutorErro && (
-              <TutorConteudo texto={tutorTexto} />
+              <TutorConteudo texto={tutorTexto} anteciparVoz />
             )}
       </Modal>
 

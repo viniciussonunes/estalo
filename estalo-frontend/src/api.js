@@ -526,8 +526,11 @@ export const api = {
 
   // Explicação do tutor em MP3, voz "nova" (ver components/TutorConteudo.jsx).
   // O servidor guarda pelo texto: só a primeira vez gera (~5 s).
-  vozDoTutor: (texto) =>
-    request("/tutor/voz", { method: "POST", body: { texto }, binario: true }),
+  // antecipada: antes do toque (volta null se não deu: o toque gera).
+  // voz: quem gravou a parte anterior, pra não trocar de voz no meio.
+  vozDoTutor: (texto, { antecipada, voz } = {}) =>
+    request("/tutor/voz", { method: "POST", binario: true,
+      body: { texto, ...(antecipada ? { antecipada: true } : {}), ...(voz ? { voz } : {}) } }),
 
   // Botão "Explicar" do Modo Revelar -- endpoint separado do Tutor
   // Inteligente acima: resposta sempre curta (≤3 frases) e sem cache,

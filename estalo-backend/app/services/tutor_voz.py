@@ -25,6 +25,13 @@ tem uma pausa de 0,35-0,65 s a menos de 0,5 s da estimativa.
 As marcas viajam no cabeçalho X-Marcas e ficam guardadas DENTRO do MP3
 (um quadro ID3 TXXX), então o arquivo guardado continua sendo um só.
 
+--- Em partes (2026-12-30) ---
+O app divide a explicação em partes (vozDoTutor.js) e pede uma por vez: a
+primeira, curta, já quando o texto aparece (`antecipada`), e cada uma das
+outras enquanto a anterior toca. Assim ouvir começa sem espera. Pra voz não
+trocar no meio, a marca "v" diz quem gravou e o app a devolve no pedido
+seguinte: a Gemini caiu no começo, o resto vai direto pra reserva.
+
 Sem nenhum provedor, sem cota ou com os dois fora, o app cai na voz do
 aparelho.
 """
@@ -43,7 +50,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.services import audio_storage, uso
 from app.services.ai import QuotaExceededError
-from app.services.quota_service import check_and_consume_tokens
+from app.services.quota_service import acertar_consumo, check_and_consume_tokens
 from app.services.tts import (
     CHARS_POR_SEGUNDO, OPENAI_TTS_MODELO, OPENAI_TTS_URL, PROVEDOR_GEMINI, PROVEDOR_OPENAI, TAXA_PADRAO,
     TOKENS_AUDIO_POR_SEGUNDO,
@@ -74,6 +81,14 @@ PAUSA_ENTRE_TRECHOS_S = 0.35
 # fica pra reserva (a OpenAI grava uma explicação em ~5-15 s).
 PRAZO_GEMINI_S = 35
 PRAZO_OPENAI_S = 20
+
+
+def _prazo_gemini(textos: list[str]) -> float:
+    """Trecho curto, prazo curto: medido, 300 caracteres saem em ~7 s. Com 35 s
+    fixos, a Gemini no limite por minuto (429 num modelo, outro pendurado)
+    calava a explicação por meio minuto antes de a reserva entrar."""
+    return min(PRAZO_GEMINI_S, 8 + max(map(len, textos)) / 24)
+
 
 # Ajuste da marca à pausa: procura até JANELA_S pra cada lado da estimativa
 # uma pausa de pelo menos PAUSA_MIN_S, em quadros de QUADRO_S. "Silêncio" é
@@ -275,7 +290,7 @@ def _syncsafe(n: int) -> bytes:
 
 
 def com_marcas(mp3: bytes, marcas: dict) -> bytes:
-    """Põe as marcas ({"p": parágrafos, "f": frases}) num quadro ID3v2.3
+    """Põe as marcas ({"p": parágrafos, "f": frases, "v": voz}) num quadro ID3v2.3
     TXXX na frente do MP3. Tocadores pulam o ID3; quem lê é marcas_do()."""
     valor = json.dumps(marcas, separators=(",", ":")).encode("ascii")
     corpo = b"\x00" + ID3_DESCRICAO + b"\x00" + valor
@@ -296,8 +311,11 @@ def marcas_do(mp3: bytes) -> dict | None:
                 dados = json.loads(corpo[2 + len(ID3_DESCRICAO):])
                 if isinstance(dados, list):          # v3: só os parágrafos
                     return {"p": [float(x) for x in dados], "f": None}
-                return {"p": [float(x) for x in dados["p"]],
-                        "f": [float(x) for x in dados["f"]] if dados.get("f") else None}
+                lidas = {"p": [float(x) for x in dados["p"]],
+                         "f": [float(x) for x in dados["f"]] if dados.get("f") else None}
+                if dados.get("v") in (PROVEDOR_GEMINI, PROVEDOR_OPENAI):
+                    lidas["v"] = dados["v"]
+                return lidas
             except (ValueError, TypeError, KeyError):
                 return None
         if t <= 0:
@@ -350,23 +368,28 @@ def _gravar(textos: list[str], um_trecho) -> list[tuple[bytes, int]]:
         return list(ex.map(um_trecho, textos))
 
 
-def _gerar(texto: str) -> tuple[bytes, dict]:
+def _gerar(texto: str, voz: str | None = None, reserva: bool = True) -> tuple[bytes, dict]:
     """(MP3 com as marcas dentro, marcas). Gemini (Kore) primeiro; se ela
-    falhar, a explicação INTEIRA vai pra OpenAI (nova) -- nunca mistura as
-    duas vozes no mesmo áudio."""
+    falhar, o texto INTEIRO vai pra OpenAI (nova) -- nunca mistura as duas
+    vozes no mesmo áudio. `voz="openai"`: a parte anterior saiu na nova,
+    esta nem tenta a Kore. `reserva=False`: só a Gemini."""
     paragrafos = texto.split("\n")
     grupos = _agrupar(_pedacos(paragrafos))
     textos = ["\n".join(t for _, t, _ in g) for g in grupos]
     try:
+        if voz == PROVEDOR_OPENAI and settings.OPENAI_API_KEY:
+            raise TTSError("Continuando na voz da reserva")
         if not settings.GEMINI_API_KEY:
             raise TTSError("Voz da Gemini não configurada")
-        prazo = time.monotonic() + PRAZO_GEMINI_S
+        prazo = time.monotonic() + _prazo_gemini(textos)
         usados: list[str] = []
         pcm, taxa, marcas, frases = _montar(grupos, _gravar(textos, lambda t: _trecho_gemini(t, prazo, usados)),
                                             len(paragrafos))
         # Trechos podem cair em modelos diferentes; mede pelo mais usado.
         consumo = (PROVEDOR_GEMINI, max(set(usados), key=usados.count) if usados else TTS_MODELOS[0][0])
     except TTSError as e:
+        if not reserva:
+            raise
         print(f"[tutor_voz] gemini falhou, indo pra reserva: {e!r}")
         try:
             if not settings.OPENAI_API_KEY:
@@ -376,7 +399,7 @@ def _gerar(texto: str) -> tuple[bytes, dict]:
         except TTSError as e2:
             sentry_sdk.capture_message(f"tutor_voz: sem voz -- {e} | {e2}", level="error")
             raise TTSError(f"Sem voz agora. {e} | {e2}") from e2
-    tudo = {"p": marcas, "f": frases}
+    tudo = {"p": marcas, "f": frases, "v": consumo[0]}
     # Quem gravou e quanto, pra voz_do_tutor somar na medição de uso.
     uso.ultimo_consumo.set({"provedor": consumo[0], "modelo": consumo[1],
                             "entrada": len(texto) // 4, "segundos": len(pcm) / 2 / taxa})
@@ -389,9 +412,12 @@ def normalizar(texto: str) -> str:
     return "\n".join(b for b in blocos if b)
 
 
-def voz_do_tutor(texto: str, user_id: int, db: Session) -> tuple[bytes, dict | None]:
-    """(MP3, {"p": onde cada parágrafo começa, "f": onde cada frase começa},
-    em segundos). Pode lançar TTSError ou QuotaExceededError."""
+def voz_do_tutor(texto: str, user_id: int, db: Session, antecipada: bool = False,
+                 voz: str | None = None) -> tuple[bytes, dict | None] | None:
+    """(MP3, {"p": onde cada parágrafo começa, "f": onde cada frase começa,
+    "v": quem gravou}, em segundos). None = pedido antecipado que
+    não vale a pena: a antecipação está desligada, ou a Gemini falhou (a
+    reserva é paga, e quem ainda não tocou talvez nem ouça). Pode lançar TTSError ou QuotaExceededError."""
     texto = normalizar(texto)[:LIMITE_CHARS]
     if not texto:
         raise ValueError("Texto vazio")
@@ -399,15 +425,25 @@ def voz_do_tutor(texto: str, user_id: int, db: Session) -> tuple[bytes, dict | N
     guardado = _guardado(caminho)
     if guardado:
         return guardado, marcas_do(guardado)
+    if antecipada and not settings.TUTOR_VOZ_ANTECIPADA:
+        return None
     # Debita antes de gerar, igual ao podcast; só a primeira vez paga.
     tokens = int(len(texto) / CHARS_POR_SEGUNDO * TOKENS_AUDIO_POR_SEGUNDO) + 1
     if not check_and_consume_tokens(user_id, tokens, db):
         raise QuotaExceededError("Limite diário de uso da IA atingido. Tente novamente amanhã.")
     uso.ultimo_consumo.set(None)
-    mp3, marcas = _gerar(texto)
+    if antecipada:
+        try:
+            mp3, marcas = _gerar(texto, reserva=False)
+        except TTSError as e:
+            print(f"[tutor_voz] não antecipou: {e!r}")
+            acertar_consumo(user_id, tokens, 1, db)     # não usou: devolve a cota
+            return None
+    else:
+        mp3, marcas = _gerar(texto, voz)
     consumo = uso.ultimo_consumo.get()
     if consumo and "segundos" in consumo:
-        uso.registrar(db, user_id, "tutor_voz", consumo["provedor"], consumo["modelo"],
+        uso.registrar(db, user_id, "tutor_voz_antecipada" if antecipada else "tutor_voz", consumo["provedor"], consumo["modelo"],
                       entrada=consumo["entrada"], segundos_audio=consumo["segundos"])
     audio_storage.guardar(caminho, mp3)
     return mp3, marcas

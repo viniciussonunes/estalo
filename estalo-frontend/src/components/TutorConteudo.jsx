@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { api } from "../api.js";
 import { estaOnline } from "../conexao.js";
 import { frasesDe, palavraNoTempo, palavrasDosBlocos, pintar, temposDasPalavras } from "./palavrasFaladas.js";
+import { buscarVoz, dividirFala, pronta } from "./vozDoTutor.js";
 
 /**
  * Explicação do tutor (markdown) que se ouve em voz alta.
@@ -14,9 +14,11 @@ import { frasesDe, palavraNoTempo, palavrasDosBlocos, pintar, temposDasPalavras 
  * pausar/continuar e fechar; tocar de novo no mesmo parágrafo também pausa.
  *
  * Voz: MP3 gerado no servidor (Gemini Kore, OpenAI nova de reserva) e
- * guardado pelo texto. Um arquivo só pra explicação inteira; o servidor diz
- * em que segundo cada parágrafo começa (cabeçalho X-Marcas). Sem as marcas
- * (servidor antigo), o parágrafo é achado pela fração do texto. Sem
+ * guardado pelo texto, em partes (ver vozDoTutor.js): a primeira é curta, e
+ * cada uma toca enquanto a próxima é preparada. Com `anteciparVoz` (Tutor
+ * Inteligente), a primeira é pedida assim que o texto aparece, e ouvir
+ * começa sem espera. O servidor diz em que segundo cada parágrafo começa
+ * (X-Marcas); sem as marcas, ele é achado pela fração do texto. Sem
  * internet, ou com a IA fora, cai na voz do aparelho, parágrafo a parágrafo.
  *
  * Velocidade 1x / 1,25x / 1,5x, lembrada no aparelho.
@@ -26,19 +28,11 @@ const temVoz = typeof window !== "undefined" && "speechSynthesis" in window;
 const BLOCOS = "p, li, h1, h2, h3, h4, blockquote, pre";
 export const VELOCIDADES = [1, 1.25, 1.5];
 const CHAVE_VELOCIDADE = "estalo_tutor_velocidade";
-// Áudio já baixado nesta sessão, pelo texto: reabrir o tutor toca na hora.
-// texto -> { url, marcas }
-const baixados = new Map();
+// Quem abre o tutor e fecha logo em seguida não paga a voz.
+const ESPERA_ANTECIPAR_MS = 600;
 
 // O texto de um parágrafo como vai pro servidor: uma linha, espaços únicos.
 const textoDe = (el) => el.textContent.replace(/\s+/g, " ").trim();
-
-function lerMarcas(cabecalhos, n, nome = "X-Marcas") {
-  const bruto = cabecalhos?.get?.(nome);
-  if (!bruto) return null;
-  const m = bruto.split(",").map(Number);
-  return (n == null || m.length === n) && m.every((x) => Number.isFinite(x)) ? m : null;
-}
 
 // Pai que rola (o modal do tutor), pra seguir a palavra falada na tela.
 function paiQueRola(el) {
@@ -63,7 +57,7 @@ function vozPortugues() {
 
 const rotulo = (v) => `${String(v).replace(".", ",")}x`;
 
-export default function TutorConteudo({ texto }) {
+export default function TutorConteudo({ texto, anteciparVoz = false }) {
   const caixaRef = useRef(null);
   const audioRef = useRef(null);
   const geracao = useRef(0);
@@ -78,6 +72,7 @@ export default function TutorConteudo({ texto }) {
   const velRef = useRef(velocidade);
   velRef.current = velocidade;
   const modo = useRef(null);   // "mp3" | "aparelho"
+  const tocandoRef = useRef(null);   // url da parte que está tocando
   // Palavra por palavra: as palavras (com Range), quando cada uma começa,
   // qual está acesa, e se a tela segue a voz (para quando a pessoa rola).
   const palavrasRef = useRef([]);
@@ -133,7 +128,8 @@ export default function TutorConteudo({ texto }) {
   }
 
   // ---- voz do aparelho: parágrafo a parágrafo ----
-  function falarNoAparelho(blocos, de, ate, minha) {
+  // `pulo`: quanto do primeiro parágrafo a voz do servidor já leu.
+  function falarNoAparelho(blocos, de, ate, minha, pulo = 0) {
     if (!temVoz) { fechar(); setAviso("Não foi possível ouvir agora."); return; }
     modo.current = "aparelho";
     palavrasRef.current = palavrasDosBlocos(blocos);
@@ -143,7 +139,7 @@ export default function TutorConteudo({ texto }) {
       if (minha !== geracao.current) return;
       if (i > ate) { fechar(); return; }
       marcar(i);
-      const fala = new SpeechSynthesisUtterance(textoDe(blocos[i]));
+      const fala = new SpeechSynthesisUtterance(textoDe(blocos[i]).slice(i === de ? pulo : 0));
       fala.lang = voz?.lang || "pt-BR";
       if (voz) fala.voice = voz;
       fala.rate = velRef.current;
@@ -152,7 +148,7 @@ export default function TutorConteudo({ texto }) {
       const doBloco = palavrasRef.current.map((p, k) => [p, k]).filter(([p]) => p.bloco === i);
       fala.onboundary = (ev) => {
         if (minha !== geracao.current || (ev.name && ev.name !== "word")) return;
-        const achada = doBloco.filter(([p]) => p.pos <= ev.charIndex).at(-1);
+        const achada = doBloco.filter(([p]) => p.pos <= ev.charIndex + (i === de ? pulo : 0)).at(-1);
         if (achada) acender(achada[1]);
       };
       fala.onerror = () => { if (minha === geracao.current) fechar(); };
@@ -162,63 +158,89 @@ export default function TutorConteudo({ texto }) {
     falar(de);
   }
 
-  // ---- MP3: um arquivo só; cada parágrafo começa na sua marca ----
-  async function tocarMp3({ url, marcas, frases }, blocos, de, ate, minha) {
+  // ---- MP3 em partes: cada uma toca enquanto a próxima é preparada ----
+  async function tocarParte(k, blocos, partes, de, minha) {
+    const parte = partes[k];
+    // Entrando no meio (parágrafo tocado) ou seguindo da parte anterior.
+    const inicio = Math.max(0, parte.linhas.findIndex((l) => l.bloco === de && l.pos === 0));
+    const voz = partes.map((p) => pronta(p.texto)?.voz).find(Boolean);
+    let audio = pronta(parte.texto);
+    if (!audio && estaOnline()) {
+      setEstado("preparando");
+      audio = await buscarVoz(parte.texto, { voz }).catch(() => null);
+      if (minha !== geracao.current) return;   // fechou ou tocou noutro enquanto preparava
+    }
+    const reserva = () => {
+      if (minha !== geracao.current) return;
+      if (temVoz) setAviso("Usando a voz do aparelho.");
+      const l = parte.linhas[inicio];
+      falarNoAparelho(blocos, l.bloco, blocos.length - 1, minha, l.pos);
+    };
+    if (!audio) { reserva(); return; }
+    try { await tocarMp3(audio, k, inicio, blocos, partes, minha); } catch { reserva(); }
+  }
+
+  async function tocarMp3({ url, marcas, frases, voz }, k, inicio, blocos, partes, minha) {
     const a = audioRef.current;
+    const { linhas } = partes[k];
     modo.current = "mp3";
+    tocandoRef.current = url;
     if (a.src !== url) a.src = url;
     a.playbackRate = velRef.current;
-    // Em segundos. Sem marcas do servidor: pela fração do texto.
-    let inicios = () => marcas;
-    if (!marcas) {
-      const tamanhos = blocos.map((el) => textoDe(el).length);
-      const soma = tamanhos.reduce((x, y) => x + y, 0) || 1;
-      let acc = 0;
-      const fracoes = tamanhos.map((t) => { const ini = acc / soma; acc += t; return ini; });
-      inicios = () => fracoes.map((f) => f * a.duration);
-    }
-    const fimDe = (i) => (i + 1 < blocos.length ? inicios()[i + 1] : Infinity);
-    a.ontimeupdate = () => {
-      if (minha !== geracao.current || !a.duration) return;
-      const t = a.currentTime;
-      if (t >= fimDe(ate)) { fechar(); return; }
-      let i = de;
-      while (i < ate && t >= fimDe(i)) i++;
-      marcar(i);
-    };
-    a.onended = () => { if (minha === geracao.current) fechar(); };
-    a.onerror = () => { if (minha === geracao.current) falarNoAparelho(blocos, de, ate, minha); };
     if (!a.duration) {
-      await new Promise((ok, erro) => {
-        a.onloadedmetadata = ok;
-        a.onerror = erro;
-        a.load?.();
-      });
-      a.onerror = () => { if (minha === geracao.current) falarNoAparelho(blocos, de, ate, minha); };
+      await new Promise((ok, erro) => { a.onloadedmetadata = ok; a.onerror = erro; a.load?.(); });
+      if (minha !== geracao.current) return;
     }
-    if (minha !== geracao.current) return;
+    // Onde cada linha começa, em segundos. Sem marcas do servidor: pela
+    // fração do texto.
+    let inicios = marcas?.length === linhas.length ? marcas : null;
+    if (!inicios) {
+      const soma = linhas.reduce((x, l) => x + l.texto.length, 0) || 1;
+      let acc = 0;
+      inicios = linhas.map((l) => { const t = acc / soma * a.duration; acc += l.texto.length; return t; });
+    }
+    a.ontimeupdate = () => {
+      if (minha !== geracao.current) return;
+      let i = inicio;
+      while (i + 1 < linhas.length && a.currentTime >= inicios[i + 1]) i++;
+      marcar(linhas[i].bloco);
+    };
+    a.onended = () => {
+      if (minha !== geracao.current) return;
+      if (k + 1 < partes.length) tocarParte(k + 1, blocos, partes, partes[k + 1].linhas[0].bloco, minha);
+      else fechar();
+    };
+    a.onerror = () => {
+      if (minha !== geracao.current) return;
+      setAviso(temVoz ? "Usando a voz do aparelho." : "");
+      falarNoAparelho(blocos, linhas[inicio].bloco, blocos.length - 1, minha, linhas[inicio].pos);
+    };
     // Palavra por palavra: frase a frase se o servidor mandou onde cada
-    // frase começa; senão, parágrafo a parágrafo.
-    const palavras = palavrasDosBlocos(blocos);
+    // frase começa; senão, linha a linha.
+    const linhaDe = (p) => linhas.findIndex((l) => l.bloco === p.bloco && p.pos >= l.pos && p.pos < l.pos + l.texto.length);
+    const palavras = palavrasDosBlocos(blocos).filter((p) => linhaDe(p) >= 0);
     let unidades = frasesDe(palavras);
     let iniciosU = frases;
     if (!frases || frases.length !== unidades.length) {
-      unidades = blocos.map((_, b) => palavras.map((p, k) => [p, k]).filter(([p]) => p.bloco === b).map(([, k]) => k));
-      iniciosU = inicios();
+      unidades = linhas.map((_, j) => palavras.flatMap((p, i) => (linhaDe(p) === j ? [i] : [])));
+      iniciosU = inicios;
     }
     palavrasRef.current = palavras;
     temposRef.current = temposDasPalavras(palavras, unidades, iniciosU, a.duration);
+    acesa.current = -1;
     const acompanhar = () => {
-      if (minha !== geracao.current) return;
+      if (minha !== geracao.current || tocandoRef.current !== url) return;
       if (!a.paused) acender(palavraNoTempo(temposRef.current, a.currentTime));
       requestAnimationFrame(acompanhar);
     };
-    a.currentTime = inicios()[de];
-    marcar(de);
+    a.currentTime = inicio === 0 ? 0 : inicios[inicio];
+    marcar(linhas[inicio].bloco);
     requestAnimationFrame(acompanhar);
     setEstado("lendo");
     await a.play();
     a.playbackRate = velRef.current;
+    const proxima = partes[k + 1];
+    if (proxima && minha === geracao.current && estaOnline()) buscarVoz(proxima.texto, { voz }).catch(() => {});
   }
 
   async function tocar(de, ate, tudo = false) {
@@ -233,29 +255,9 @@ export default function TutorConteudo({ texto }) {
     marcar(de);
     // Criado no toque: o navegador só deixa tocar som pedido por um toque.
     if (!audioRef.current) audioRef.current = new Audio();
-    const chave = blocos.map(textoDe).join("\n");
-    let audio = baixados.get(chave);
-    if (!audio && estaOnline()) {
-      setEstado("preparando");
-      try {
-        const { bytes, cabecalhos } = await api.vozDoTutor(chave);
-        audio = {
-          url: URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" })),
-          marcas: lerMarcas(cabecalhos, blocos.length),
-          frases: lerMarcas(cabecalhos, null, "X-Frases"),
-        };
-        baixados.set(chave, audio);
-      } catch {
-        audio = null;
-      }
-      if (minha !== geracao.current) return;   // fechou ou tocou noutro enquanto preparava
-    }
-    if (audio) {
-      try { await tocarMp3(audio, blocos, de, ate, minha); return; } catch { /* cai na voz do aparelho */ }
-      if (minha !== geracao.current) return;
-    }
-    if (temVoz) setAviso("Usando a voz do aparelho.");
-    falarNoAparelho(blocos, de, ate, minha);
+    const partes = dividirFala(blocos.map(textoDe));
+    const k = partes.findIndex((p) => p.linhas.some((l) => l.bloco === de && l.pos === 0));
+    await tocarParte(k, blocos, partes, de, minha);
   }
 
   function pausar() {
@@ -310,6 +312,16 @@ export default function TutorConteudo({ texto }) {
     pai.addEventListener("wheel", largar, { passive: true });
     return () => { pai.removeEventListener("touchmove", largar); pai.removeEventListener("wheel", largar); };
   }, [texto]);
+
+  // O começo da voz já fica pronto enquanto a pessoa lê.
+  useEffect(() => {
+    if (!anteciparVoz) return undefined;
+    const t = setTimeout(() => {
+      const [primeira] = dividirFala(blocosDoTexto().map(textoDe));
+      if (primeira && estaOnline()) buscarVoz(primeira.texto, { antecipada: true }).catch(() => {});
+    }, ESPERA_ANTECIPAR_MS);
+    return () => clearTimeout(t);
+  }, [texto, anteciparVoz]);
 
   // Texto novo ou tela fechada: para de falar.
   useEffect(() => () => {

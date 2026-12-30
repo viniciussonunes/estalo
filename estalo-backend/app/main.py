@@ -236,7 +236,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Taxa-Amostragem", "X-Amostras", "X-Origem", "X-Marcas", "X-Frases"],
+    expose_headers=["X-Taxa-Amostragem", "X-Amostras", "X-Origem", "X-Marcas", "X-Frases", "X-Voz"],
 )
 
 app.include_router(auth.router)

@@ -14,17 +14,18 @@ def auth(client):
 @pytest.fixture()
 def blob(monkeypatch):
     """Blob de mentira em memória; conta quantas vezes a voz foi gerada."""
-    guardados, chamadas = {}, []
+    guardados, chamadas, vozes = {}, [], []
     monkeypatch.setattr(servico, "_guardado", lambda caminho: guardados.get(caminho))
     monkeypatch.setattr(servico.audio_storage, "guardar", lambda caminho, mp3: guardados.__setitem__(caminho, mp3))
 
-    def gerar(texto):
+    def gerar(texto, voz=None, reserva=True):
         chamadas.append(texto)
+        vozes.append(voz)
         p = [i * 1.5 for i in range(len(texto.split("\n")))]
         marcas = {"p": p, "f": p + [9.0]}
         return servico.com_marcas(b"mp3-de-" + texto.encode(), marcas), marcas
     monkeypatch.setattr(servico, "_gerar", gerar)
-    return {"guardados": guardados, "chamadas": chamadas}
+    return {"guardados": guardados, "chamadas": chamadas, "vozes": vozes}
 
 
 def _voz(client, auth, texto):
@@ -63,7 +64,7 @@ def test_guardado_nao_gasta_cota(client, auth, blob, monkeypatch):
 
 
 def test_sem_voz_vira_503(client, auth, blob, monkeypatch):
-    def falha(texto):
+    def falha(texto, voz=None):
         raise TTSError("OpenAI TTS recusou (500)")
     monkeypatch.setattr(servico, "_gerar", falha)
     r = _voz(client, auth, "Explicação.")
@@ -145,7 +146,7 @@ def _so_audio(mp3):
 def test_gemini_grava_com_a_kore_e_nao_chama_a_openai(provedores):
     mp3, marcas = servico._gerar("Intune gerencia dispositivos.")
     assert _so_audio(mp3) == FALA
-    assert marcas == {"p": [0.0], "f": [0.0]} and servico.marcas_do(mp3) == marcas
+    assert marcas == {"p": [0.0], "f": [0.0], "v": "gemini"} and servico.marcas_do(mp3) == marcas
     assert [t for _, t in provedores["gemini"]] == ["Intune gerencia dispositivos."]
     assert provedores["openai"] == []
 
@@ -241,3 +242,82 @@ def test_sem_nenhuma_voz_levanta_erro(provedores, monkeypatch):
     monkeypatch.setattr(servico, "_trecho_openai", falha)
     with pytest.raises(TTSError):
         servico._gerar("Explicação.")
+
+
+# --- Em partes: o começo antes do toque (2026-12-30) -----------------------
+
+def _pedir(client, auth, **corpo):
+    return client.post("/tutor/voz", headers=auth, json=corpo)
+
+
+def _recursos(db):
+    from app.models.uso_ia import UsoIA
+    return sorted(l.recurso for l in db.query(UsoIA).all())
+
+
+def test_antecipada_grava_e_o_toque_depois_nao_paga_de_novo(client, auth, blob):
+    assert _pedir(client, auth, texto="Começo.", antecipada=True).status_code == 200
+    assert _voz(client, auth, "Começo.").status_code == 200
+    assert blob["chamadas"] == ["Começo."]
+
+
+def test_antecipar_desligado_nao_gera_mas_entrega_o_que_ja_existe(client, auth, blob, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "TUTOR_VOZ_ANTECIPADA", False)
+    r = _pedir(client, auth, texto="Começo.", antecipada=True)
+    assert r.status_code == 204 and r.content == b""
+    assert blob["chamadas"] == []
+    assert _voz(client, auth, "Começo.").status_code == 200           # no toque, gera
+    assert _pedir(client, auth, texto="Começo.", antecipada=True).status_code == 200   # guardado: de graça
+    assert blob["chamadas"] == ["Começo."]
+
+
+def test_a_medicao_separa_o_que_foi_antecipado(client, auth, provedores, monkeypatch, db_session):
+    monkeypatch.setattr(servico, "_guardado", lambda c: None)
+    monkeypatch.setattr(servico.audio_storage, "guardar", lambda c, m: None)
+    _pedir(client, auth, texto="Começo.", antecipada=True)
+    assert _recursos(db_session) == ["tutor_voz_antecipada"]
+    _pedir(client, auth, texto="Resto.")
+    assert _recursos(db_session) == ["tutor_voz", "tutor_voz_antecipada"]
+
+
+def test_diz_quem_gravou_e_continua_na_mesma_voz(client, auth, provedores, monkeypatch):
+    from app.services.tts import TTS_MODELOS
+    guardados = {}
+    monkeypatch.setattr(servico, "_guardado", guardados.get)
+    monkeypatch.setattr(servico.audio_storage, "guardar", guardados.__setitem__)
+    provedores["gemini_falha"].update(m for m, _ in TTS_MODELOS)
+    r = _pedir(client, auth, texto="Começo.")
+    assert r.headers["x-voz"] == "openai"
+    assert _pedir(client, auth, texto="Começo.").headers["x-voz"] == "openai"   # lido do guardado
+    # A Gemini voltou, mas o começo saiu na nova: o resto continua nela.
+    provedores["gemini_falha"].clear()
+    provedores["gemini"].clear()
+    assert _pedir(client, auth, texto="Resto.", voz="openai").headers["x-voz"] == "openai"
+    assert provedores["gemini"] == [] and provedores["openai"] == ["Começo.", "Resto."]
+    assert _pedir(client, auth, texto="Outro.", voz="gemini").headers["x-voz"] == "gemini"
+
+
+def test_voz_desconhecida_e_recusada(client, auth, blob):
+    assert _pedir(client, auth, texto="x", voz="outra").status_code == 422
+
+
+def test_antecipar_nao_usa_a_reserva_paga_e_devolve_a_cota(client, auth, provedores, monkeypatch, db_session):
+    from app.models.user_quota import UserQuota
+    from app.services.tts import TTS_MODELOS
+    guardados = {}
+    monkeypatch.setattr(servico, "_guardado", guardados.get)
+    monkeypatch.setattr(servico.audio_storage, "guardar", guardados.__setitem__)
+    provedores["gemini_falha"].update(m for m, _ in TTS_MODELOS)
+    assert _pedir(client, auth, texto="Começo da explicação. " * 8, antecipada=True).status_code == 204
+    assert provedores["openai"] == [] and guardados == {} and _recursos(db_session) == []
+    db_session.expire_all()
+    assert db_session.query(UserQuota).one().daily_tokens_consumed <= 1
+    # Tocou: aí sim a reserva entra.
+    assert _pedir(client, auth, texto="Começo da explicação. " * 8).status_code == 200
+    assert len(provedores["openai"]) == 1
+
+
+def test_prazo_da_gemini_acompanha_o_tamanho():
+    assert servico._prazo_gemini(["a" * 240]) == pytest.approx(18)
+    assert servico._prazo_gemini(["a" * 648, "b"]) == servico.PRAZO_GEMINI_S

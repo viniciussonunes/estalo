@@ -11,6 +11,8 @@
  *   - velocidade 1x / 1,25x / 1,5x, muda na hora e fica lembrada;
  *   - servidor fora: cai na voz do aparelho, na mesma velocidade;
  *   - fechar enquanto prepara não toca depois; fechar o tutor cala;
+ *   - explicação longa vai em partes: a primeira é pedida sozinha quando o
+ *     texto aparece (ouvir não espera), as outras enquanto a anterior toca;
  *   - a palavra falada fica acesa (CSS Custom Highlight), pelo tempo do
  *     pedaço de fala que o servidor marcou (X-Frases), ou pelo aviso de
  *     palavra da voz do aparelho.
@@ -48,7 +50,7 @@ function tokenFalso() {
   return `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: "1", exp: 9999999999 })}.assinatura-de-teste`;
 }
 
-async function comecarSessao(page, quantosCards, voz) {
+async function comecarSessao(page, quantosCards, voz, tutor = TUTOR) {
   const cards = baralho(quantosCards);
   const deck = { id: 10, title: "Intune", description: null, folder_id: 2, created_at: "2026-01-01T00:00:00", total_cards: quantosCards, memorization_pct: 0 };
   const stats = { total_cards: quantosCards, criticos: quantosCards, hoje: 0, novos: 0, validando: quantosCards, dominados: 0, new_cards: 0, validating: quantosCards, dominated: 0, due_now: quantosCards };
@@ -66,7 +68,7 @@ async function comecarSessao(page, quantosCards, voz) {
     if (p === "/study/streak") return json({ current_streak: 0, longest_streak: 0 });
     if (/^\/decks\/\d+\/cards$/.test(p)) return json(cards);
     if (/^\/study\/decks\/\d+\/stats$/.test(p)) return json(stats);
-    if (/^\/study\/cards\/\d+\/tutor$/.test(p)) return json({ explanation: TUTOR });
+    if (/^\/study\/cards\/\d+\/tutor$/.test(p)) return json({ explanation: tutor });
     if (p === "/tutor/voz") return voz(route, req);
     if (/^\/study\/cards\/\d+\/answer$/.test(p)) {
       return json({ card_id: 100, interval: 1, ease_factor: 2.5, repetitions: 1, next_due: "2026-01-02T00:00:00", status: "validando" });
@@ -124,11 +126,11 @@ function servidor({ falha = false, atraso = 0, marcas = MARCAS, frases = MARCAS 
   return { voz, pedidos };
 }
 
-async function abrirTutor(page, voz) {
-  await comecarSessao(page, 2, voz);
+async function abrirTutor(page, voz, tutor) {
+  await comecarSessao(page, 2, voz, tutor);
   await page.locator(".quiz-opcao").first().click();
   await page.getByRole("button", { name: "Perguntar ao Tutor" }).click();
-  await expect(page.locator(".tutor-conteudo")).toContainText("gerencia dispositivos");
+  await expect(page.locator(".tutor-conteudo")).toContainText(tutor ? "Primeira" : "gerencia dispositivos");
 }
 const tocou = (page) => page.evaluate(() => window.__tocou);
 const paragrafo = (page, texto) => page.locator(".tutor-conteudo").getByText(texto, { exact: true });
@@ -140,7 +142,7 @@ test("tutor: tocar num parágrafo lê dali, da marca do servidor, e segue pro pr
   await abrirTutor(page, srv.voz);
   await paragrafo(page, "Item dois").click();
   await expect.poll(() => tocou(page)).toEqual([expect.objectContaining({ src: expect.stringMatching(/^blob:/), rate: 1, t: 4 })]);
-  expect(srv.pedidos).toEqual([{ texto: FALADO }]);
+  expect(srv.pedidos.map((p) => p.texto)).toEqual([FALADO]);
   await expect(page.locator(".tutor-lendo")).toHaveText("Item dois");
   await expect(barra(page)).toContainText("Parágrafo 3 de 4");
   await page.evaluate(() => window.__andar(5.5));
@@ -317,4 +319,148 @@ test("tutor: na voz do aparelho, acende a palavra que ela avisa", async ({ page 
   await expect.poll(() => acesa(page)).toBe("Item");
   await page.evaluate(() => window.__fronteira(5));
   await expect.poll(() => acesa(page)).toBe("dois");
+});
+
+// --- Em partes ------------------------------------------------------------
+const frase = (nome, n) => `${nome} ${"palavra ".repeat(n)}fim.`;
+const P1 = [frase("Primeira", 11), frase("Segunda", 11), frase("Terceira", 11)];   // ~100 cada
+const P2 = [frase("Quarta", 16), frase("Quinta", 16)];                              // ~140 cada
+const LONGA = `${P1.join(" ")}\n\n${P2.join(" ")}`;
+const PARTE1 = `${P1[0]} ${P1[1]}`;
+const PARTE2 = `${P1[2]}\n${P2[0]}`;
+const PARTE3 = P2[1];
+/** Responde cada parte com uma marca por linha: 0, 3, 6... `segura(texto)`
+ *  devolve uma promessa pra atrasar aquela parte; `falha`, um status. */
+function servidorDePartes({ segura = () => null, falha = () => 0, voz = "gemini" } = {}) {
+  const pedidos = [];
+  return { pedidos, voz: async (route, req) => {
+    const p = req.postDataJSON();
+    pedidos.push(p);
+    await segura(p.texto);
+    const st = falha(p);
+    if (st === 204) return route.fulfill({ status: 204, headers: { "Access-Control-Allow-Origin": "*" } });
+    if (st) return route.fulfill({ status: st, contentType: "application/json", body: JSON.stringify({ detail: "fora" }) });
+    const marcas = p.texto.split("\n").map((_, i) => i * 3).join(",");
+    return route.fulfill({ status: 200, contentType: "audio/mpeg", body: Buffer.from("ID3"), headers: {
+      "X-Marcas": marcas, "X-Voz": voz, "Access-Control-Expose-Headers": "X-Marcas, X-Frases, X-Voz" } });
+  } };
+}
+const textos = (srv) => srv.pedidos.map((p) => p.texto);
+
+test("tutor em partes: o começo é pedido sozinho e ouvir toca sem 'Preparando'", async ({ page }) => {
+  await aparelhoFalso(page);
+  const srv = servidorDePartes();
+  await abrirTutor(page, srv.voz, LONGA);
+  await expect.poll(() => srv.pedidos).toEqual([{ texto: PARTE1, antecipada: true }]);
+  await page.waitForTimeout(500);
+  expect(srv.pedidos).toHaveLength(1);                 // só o começo: quem não ouve não paga o resto
+  await page.evaluate(() => {
+    window.__viuPreparando = false;
+    new MutationObserver(() => { if (document.body.textContent.includes("Preparando a voz")) window.__viuPreparando = true; })
+      .observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await expect(barra(page)).toContainText("Ouvindo tudo");
+  expect(await page.evaluate(() => window.__viuPreparando)).toBe(false);
+  // Tocando a primeira, a segunda já vem, na mesma voz. A terceira, ainda não.
+  await expect.poll(() => srv.pedidos[1]).toEqual({ texto: PARTE2, voz: "gemini" });
+  await page.waitForTimeout(300);
+  expect(srv.pedidos).toHaveLength(2);
+});
+
+test("tutor em partes: emenda as partes até o fim, com parágrafo e palavra certos", async ({ page }) => {
+  await aparelhoFalso(page);
+  const srv = servidorDePartes();
+  await abrirTutor(page, srv.voz, LONGA);
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await expect(page.locator(".tutor-lendo")).toContainText("Primeira");
+  await expect.poll(() => acesa(page)).toBe("Primeira");
+  await page.evaluate(() => window.__acabar());
+  // A 2ª parte começa no meio do 1º parágrafo e passa pro 2º.
+  await expect.poll(async () => (await tocou(page)).length).toBe(2);
+  await expect.poll(() => acesa(page)).toBe("Terceira");
+  await expect(page.locator(".tutor-lendo")).toContainText("Primeira");
+  await page.evaluate(() => window.__andar(3.05));
+  await expect.poll(() => acesa(page)).toBe("Quarta");
+  await expect(page.locator(".tutor-lendo")).toContainText("Quarta");
+  await page.evaluate(() => window.__acabar());
+  await expect.poll(async () => (await tocou(page)).length).toBe(3);
+  await expect.poll(() => acesa(page)).toBe("Quinta");
+  expect(textos(srv)).toEqual([PARTE1, PARTE2, PARTE3]);
+  await page.evaluate(() => window.__acabar());
+  await expect(barra(page)).toHaveCount(0);
+  // De novo: tudo já está no aparelho.
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(4);
+  expect(srv.pedidos).toHaveLength(3);
+});
+
+test("tutor em partes: tocar no 2º parágrafo pede só a parte dele e entra na marca", async ({ page }) => {
+  await aparelhoFalso(page);
+  const srv = servidorDePartes();
+  await abrirTutor(page, srv.voz, LONGA);
+  await page.locator(".tutor-conteudo p").nth(1).click();
+  await expect.poll(async () => (await tocou(page)).at(-1)?.t).toBe(3);
+  await expect(barra(page)).toContainText("Parágrafo 2 de 2");
+  await expect.poll(() => textos(srv).filter((t) => t !== PARTE1)).toEqual([PARTE2, PARTE3]);
+});
+
+test("tutor em partes: tocar antes de o começo chegar espera o mesmo pedido", async ({ page }) => {
+  await aparelhoFalso(page);
+  let soltar;
+  const preso = new Promise((r) => { soltar = r; });
+  const srv = servidorDePartes({ segura: (t) => (t === PARTE1 ? preso : null) });
+  await abrirTutor(page, srv.voz, LONGA);
+  await expect.poll(() => srv.pedidos.length).toBe(1);
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect(barra(page)).toContainText("Preparando a voz…");
+  expect(srv.pedidos).toHaveLength(1);
+  soltar();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  expect(textos(srv).filter((t) => t === PARTE1)).toHaveLength(1);
+});
+
+test("tutor em partes: com a antecipação desligada no servidor, o toque gera", async ({ page }) => {
+  await aparelhoFalso(page);
+  const srv = servidorDePartes({ falha: (p) => (p.antecipada ? 204 : 0) });
+  await abrirTutor(page, srv.voz, LONGA);
+  await expect.poll(() => srv.pedidos.length).toBe(1);
+  await page.waitForTimeout(200);
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  expect(srv.pedidos[1]).toEqual({ texto: PARTE1 });
+  await expect(page.locator(".tutor-ouvir-aviso")).toHaveCount(0);
+});
+
+test("tutor em partes: a voz cai no meio e o aparelho segue de onde parou", async ({ page }) => {
+  await aparelhoFalso(page);
+  const srv = servidorDePartes({ falha: (p) => (p.texto === PARTE1 ? 0 : 503), voz: "openai" });
+  await abrirTutor(page, srv.voz, LONGA);
+  await page.getByRole("button", { name: "🔊 Ouvir tudo" }).click();
+  await expect.poll(async () => (await tocou(page)).length).toBe(1);
+  await expect.poll(() => srv.pedidos[1]?.voz).toBe("openai");
+  await page.evaluate(() => window.__acabar());
+  await expect(page.getByText("Usando a voz do aparelho.")).toBeVisible();
+  // Não repete as duas frases já lidas.
+  await expect.poll(() => page.evaluate(() => window.__falas.at(-1)?.texto)).toBe(P1[2]);
+  await page.evaluate(() => window.__fronteira(0));
+  await expect.poll(() => acesa(page)).toBe("Terceira");
+  await page.evaluate(() => window.__fimDaFala());
+  await expect.poll(() => page.evaluate(() => window.__falas.at(-1)?.texto)).toBe(P2.join(" "));
+});
+
+test("tutor em partes: abrir e fechar logo não pede voz; falha ao antecipar fica quieta", async ({ page }) => {
+  await aparelhoFalso(page);
+  const srv = servidorDePartes({ falha: () => 429 });
+  await abrirTutor(page, srv.voz, LONGA);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(900);
+  expect(srv.pedidos).toHaveLength(0);
+  await page.getByRole("button", { name: "Perguntar ao Tutor" }).click();
+  await expect.poll(() => srv.pedidos.length).toBe(1);
+  await page.waitForTimeout(300);
+  await expect(page.locator(".tutor-ouvir-aviso")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(1);
 });
